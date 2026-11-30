@@ -151,6 +151,11 @@ dev = [
     { name = "ruff" },
 ]
 
+[package.dev-dependencies]
+dev = [
+    { name = "ruff" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "dspy-wsp", specifier = "==0.2.0" },
@@ -162,6 +167,9 @@ requires-dist = [
     { name = "transformers", specifier = "==4.56.*" },
 ]
 provides-extras = ["dev"]
+
+[package.metadata.requires-dev]
+dev = [{ name = "ruff", specifier = ">=0.17.6" }]
 
 [[package]]
 name = "dspy-wsp"

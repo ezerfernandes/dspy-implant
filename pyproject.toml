@@ -49,3 +49,8 @@ testpaths = ["tests"]
 markers = [
     "slow: downloads or runs Qwen3-0.6B; skipped unless --run-slow is given",
 ]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.6",
+]
