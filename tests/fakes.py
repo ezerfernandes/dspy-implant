@@ -1,0 +1,74 @@
+"""A fake implant backend for tests that need no model: it answers 'What is a + b?' through a dspy.LM engine, correctly
+when the calculator is attached and off by one otherwise, and records ImplantCalls like ImplantBackend."""
+
+import contextlib
+import re
+import threading
+
+import dspy
+from dspy.lm15 import Message, Response, TextPart, Usage, response_to_events
+
+from dspy_implant.backend import ImplantCall, ImplantWrite
+
+
+class FakeEngine:
+    def __init__(self, backend):
+        self.backend = backend
+
+    def complete(self, request):
+        prompt = "\n".join(m.text or "" for m in request.messages)
+        a, b = map(int, re.findall(r"What is (\d+) \+ (\d+)\?", prompt)[-1])
+        calc = "calc_s4" in self.backend.implants
+        ans = a + b if calc else a + b + 1
+        writes = (ImplantWrite(offset=1, machine="calc_s4", symbol=str(ans)[0], token_id=0, token=str(ans)[0]),) if calc else ()
+        text = f"[[ ## answer ## ]]\n{ans}\n\n[[ ## completed ## ]]"
+        self.backend._record(ImplantCall(prompt=prompt, completion=text, finish_reason="stop", input_tokens=10, output_tokens=5, writes=writes))
+        return Response(id=None, model="fake", message=Message.assistant([TextPart(text)]), finish_reason="stop",
+                        usage=Usage(input_tokens=10, output_tokens=5, total_tokens=15))
+
+    def stream(self, request):
+        return response_to_events(self.complete(request))
+
+    def close(self):
+        pass
+
+
+class FakeBackend:
+    def __init__(self, concurrency: int = 1):
+        self.concurrency = concurrency
+        self.implants: tuple[str, ...] = ()
+        self.attached: list[tuple[str, ...]] = []
+        self.seeds: list[int] = []
+        self._local = threading.local()
+        self._lock = threading.Lock()
+        self._lm = dspy.LM("fake/implant", engine=FakeEngine(self), cache=False)
+
+    def lm(self):
+        return self._lm
+
+    def seed(self, s: int) -> None:
+        self._local.seed = s
+        with self._lock:
+            self.seeds.append(s)
+
+    def set_implants(self, names) -> None:
+        self.implants = tuple(names)
+        self.attached.append(self.implants)
+
+    @contextlib.contextmanager
+    def record_calls(self):
+        self._local.calls = calls = []
+        try:
+            yield calls
+        finally:
+            self._local.calls = None
+
+    def _record(self, call) -> None:
+        calls = getattr(self._local, "calls", None)
+        if calls is not None:
+            calls.append(call)
+
+
+def sums(n: int, start: int = 0, **extra):
+    """n examples 'What is a + b?' -> a + b, with inputs set."""
+    return [dspy.Example(question=f"What is {i} + {i + 1}?", answer=str(2 * i + 1), **extra).with_inputs("question") for i in range(start, start + n)]

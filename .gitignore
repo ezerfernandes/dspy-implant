@@ -231,3 +231,6 @@ __marimo__/
 
 # Spike outputs: downloaded data, solved vectors, build caches, JSON results
 docs/notes/spike/out/
+
+# Optimizer run folders (Harness default: implant_runs/<timestamp>)
+implant_runs/
