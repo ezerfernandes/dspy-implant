@@ -1,12 +1,14 @@
 """Save a compiled program on Qwen/Qwen3-0.6B, load it in a fresh process, and get identical greedy outputs (answers,
 reasoning and the implants' writes) on 5 questions. Run with --run-slow; uses the cached veto and write directions."""
 
+import gc
 import json
 import os
 import subprocess
 import sys
 
 import pytest
+import torch
 
 pytestmark = pytest.mark.slow
 DEVICE = os.environ.get("DSPY_IMPLANT_TEST_DEVICE", "cpu")  # e.g. cuda on the GPU machine (see docs/gpu-run.md)
@@ -46,12 +48,25 @@ def test_save_and_reload_in_a_fresh_process_gives_identical_greedy_outputs(tmp_p
 
     from dspy_implant import ImplantBackend, ImplantProgram
 
+    # Earlier modules' hosts are gone but their blocks are still in the allocator's cache; on an 8 GiB GPU that is
+    # enough to fail this module's load after the rest of the suite has run.
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
     backend = ImplantBackend("Qwen/Qwen3-0.6B", device=DEVICE, dtype="float32", temperature=0.0, max_tokens=128, implants=["calc_s4"])
     program = dspy.ChainOfThought("question -> answer")
     program.predict.signature = program.predict.signature.with_instructions(INSTRUCTIONS)
     compiled = ImplantProgram(copy_program(program, backend.lm()), backend, implants=["calc_s4"])
     before = run_all(compiled)
     compiled.save(tmp_path / "program.json")
+
+    # Free the parent's host before the fresh process loads its own: on an 8 GiB GPU, two hosts plus their contexts
+    # do not fit (the reload is exactly what the test checks, so nothing below needs the parent's model).
+    del compiled, backend
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
     proc = subprocess.run([sys.executable, "-c", RUN, str(tmp_path / "program.json"), json.dumps(QUESTIONS)], capture_output=True, text=True, timeout=1800, check=False)
     assert proc.returncode == 0, proc.stderr[-4000:]

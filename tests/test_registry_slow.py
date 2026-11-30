@@ -31,13 +31,15 @@ def test_each_default_machine_fires_on_its_trigger_example(backend, name):
     from dspy_implant.registry import TRIGGERS
 
     tok, model = backend.tokenizer, backend.model
-    emb = model.get_input_embeddings().weight.detach()
+    # micromachines at ce65d7f builds a sparse circuit's CSR tensor on the CPU, so emit() runs on CPU tensors here.
+    # Whether a machine fires is a property of its reader and its circuit, not of the device.
+    emb = model.get_input_embeddings().weight.detach().cpu()
     w, b, _ = make_reader(emb, symbol_token_ids(tok, name), SPECS[name]["syms"])
     net = Micromachine(name, w, b, torch.zeros(len(SPECS[name]["out"]), emb.shape[1]))
     example = TRIGGERS[name].example
     ids = torch.tensor([tok(example, add_special_tokens=False)["input_ids"]])
     with torch.no_grad():
-        e, _ = net.emit(model.get_input_embeddings()(ids))
+        e, _ = net.emit(emb[ids])
     fired = torch.nonzero(e[0].abs().sum(-1) > 0)[:, 0].tolist()
     assert fired, f"{name} does not fire on its example"
     assert fired[-1] == ids.shape[1] - 1, f"{name} does not fire at the end of its example (fires at {fired})"
