@@ -15,6 +15,12 @@ _EXPORTS: dict[str, str] = {
     "ImplantCall": "dspy_implant.backend",
     "ImplantWrite": "dspy_implant.backend",
     "ImplantEngine": "dspy_implant.backend",
+    "FAMILIES": "dspy_implant.registry",
+    "resolve_machines": "dspy_implant.registry",
+    "default_machines": "dspy_implant.registry",
+    "describe": "dspy_implant.registry",
+    "trigger_text": "dspy_implant.registry",
+    "solve_veto": "dspy_implant.veto",
 }
 
 __all__ = sorted(_EXPORTS)

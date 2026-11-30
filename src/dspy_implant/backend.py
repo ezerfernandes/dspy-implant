@@ -26,6 +26,7 @@ from dspy_wsp.backends.base import BackendEngine, LMCall
 from dspy_wsp.backends.hf import HFBackend
 
 from dspy_implant.implants import DEFAULT_GAIN, ImplantSet, build_machine, default_cache_dir, host_fingerprint
+from dspy_implant.registry import resolve_machines
 
 
 @dataclass(frozen=True)
@@ -61,9 +62,12 @@ class ImplantBackend(HFBackend):
 
     Args:
         model: a Hugging Face model id or local folder (see HFBackend).
-        implants: names of micromachines specs to attach (`micromachines.SPECS`).
-        veto: the end-of-number veto direction, as a tensor or a path to a file from micromachines
-            `scripts/solve_veto.py`. Applied to the attached machines named in `veto_machines`.
+        implants: names of micromachines specs to attach (`micromachines.SPECS`), at most one per family, or "all" for
+            every family's default (see `dspy_implant.registry`).
+        veto: the end-of-number veto direction for the machines in `veto_machines`. "auto" (default) loads the one
+            cached for this host, or solves it once on GSM8K when such a machine is first attached (see
+            `dspy_implant.veto`); a tensor or a path to a file from micromachines `scripts/solve_veto.py` uses that one;
+            None attaches those machines without a veto.
         veto_machines: machines that get the veto (default `micromachines.VETO_MACHINES`).
         zero_os: with the veto, also remove the machine's write after '=' so the host writes the space itself
             (micromachines' default). False (here the default) keeps it: the machine writes the space and also fires
@@ -78,7 +82,7 @@ class ImplantBackend(HFBackend):
         **kwargs: the other HFBackend arguments (device, dtype, max_tokens, temperature, ...).
     """
 
-    def __init__(self, model: str, *, implants=(), veto=None, veto_machines=None, zero_os: bool = False, gain: float = DEFAULT_GAIN,
+    def __init__(self, model: str, *, implants=(), veto="auto", veto_machines=None, zero_os: bool = False, gain: float = DEFAULT_GAIN,
                  cache_dir=None, batch_size: int = 1, batch_wait: float = 0.05, chat_template_kwargs: dict | None = None, **kwargs):
         super().__init__(model, chat_template_kwargs={"enable_thinking": False} if chat_template_kwargs is None else chat_template_kwargs, **kwargs)
         from micromachines import VETO_MACHINES
@@ -92,7 +96,8 @@ class ImplantBackend(HFBackend):
         self.zero_os = zero_os
         self.gain = gain
         self.cache_dir = None if cache_dir is False else Path(cache_dir) if cache_dir else default_cache_dir()
-        self._veto = _load_veto(veto)
+        self._veto_auto = isinstance(veto, str) and veto == "auto"
+        self._veto = None if self._veto_auto else _load_veto(veto)
         self._host_key: str | None = None
         self._machines: dict = {}
         self._implants: ImplantSet | None = None
@@ -121,15 +126,9 @@ class ImplantBackend(HFBackend):
         return self._host_key
 
     def set_implants(self, names) -> None:
-        """Attach exactly the machines `names` (detaching the others). Built machines are cached by name."""
-        from micromachines import SPECS
-
-        names = tuple(names)
-        unknown = [n for n in names if n not in SPECS]
-        if unknown:
-            raise ValueError(f"unknown micromachines {unknown}; known: {sorted(SPECS)}")
-        if len(set(names)) != len(names):
-            raise ValueError(f"a machine is listed twice: {list(names)}")
+        """Attach exactly the machines `names` (a list, or "all"), detaching the others. Built machines are cached by
+        name. Raises ValueError for an unknown name or two machines of one family (`registry.resolve_machines`)."""
+        names = resolve_machines(names)
         with self._lock:
             nets = {n: self._machine(n) for n in names}  # build first, so a failed build leaves the current set attached
             if self._implants is not None:
@@ -141,10 +140,26 @@ class ImplantBackend(HFBackend):
 
     def _machine(self, name: str):
         if name not in self._machines:
+            if name in self.veto_machines and self._veto is None and self._veto_auto:
+                self._veto = self._auto_veto()
             veto = self._veto if name in self.veto_machines else None
             self._machines[name] = build_machine(self.model, self.tokenizer, name, gain=self.gain, veto=veto, zero_os=self.zero_os,
                                                  host_key=self.host_key, cache_dir=self.cache_dir)
         return self._machines[name]
+
+    def _auto_veto(self) -> torch.Tensor:
+        """The cached (or freshly solved) veto for this host. The fit reads the host's own residual stream, so any
+        attached implants are detached while it runs."""
+        from dspy_implant.veto import load_or_solve_veto
+
+        current = self._implants
+        if current is not None:
+            current.detach()
+        try:
+            return load_or_solve_veto(self.model, self.tokenizer, host_key=self.host_key, cache_dir=self.cache_dir)
+        finally:
+            if current is not None:
+                self._implants = ImplantSet(self.model, current.nets)
 
     # --- frozen host ----------------------------------------------------------------
     def _apply(self, edits) -> None:

@@ -173,7 +173,7 @@ def test_set_implants_builds_each_machine_once_and_detaches(backend, monkeypatch
 
 
 def test_set_implants_rejects_unknown_and_duplicate_names(backend):
-    with pytest.raises(ValueError, match="unknown micromachines"):
+    with pytest.raises(ValueError, match="unknown machine"):
         backend.set_implants(["no_such_machine"])
     with pytest.raises(ValueError, match="listed twice"):
         backend.set_implants(["calc_s3", "calc_s3"])
