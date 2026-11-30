@@ -13,7 +13,7 @@ def test_version_comes_from_installed_metadata():
 
 def test_unknown_attribute_raises_attribute_error():
     with pytest.raises(AttributeError, match="no attribute 'nope'"):
-        dspy_implant.nope
+        _ = dspy_implant.nope
 
 
 def test_import_is_lazy():

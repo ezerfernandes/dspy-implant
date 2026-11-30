@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from dspy_implant import ImplantBackend
+
 from test_backend import KW, add_stub
 from tiny import make_tiny_model
 
@@ -33,7 +34,7 @@ def test_batched_rows_match_one_at_a_time(tiny_dir, monkeypatch, with_stub):
         b.set_implants(["stub"])
     single = [b.generate(p) for p in PROMPTS]
     batched = b.generate_batch(PROMPTS)
-    assert all(same(x, y) for x, y in zip(single, batched))
+    assert all(same(x, y) for x, y in zip(single, batched, strict=True))
     if with_stub:
         assert sum(c.fired for c in batched) >= 4  # every prompt ending in 'x' fires at offset 0
 
@@ -83,7 +84,7 @@ def test_each_row_keeps_its_own_max_tokens_and_stop(tiny_dir):
     b._generate_rows = lambda prompts, *a, **k: (sizes.append(len(prompts)), orig(prompts, *a, **k))[1]
     out = {}
     # the tiny model repeats the prompt's last word ('d e f' -> 'f f f ...'), so ' f f' cuts that row after its first 'f'
-    jobs = [("a b c", dict(max_tokens=3)), ("d e f", dict(max_tokens=8, stop=(" f f",)))]
+    jobs = [("a b c", {"max_tokens": 3}), ("d e f", {"max_tokens": 8, "stop": (" f f",)})]
     threads = [threading.Thread(target=lambda p=p, kw=kw: out.__setitem__(p, b.generate(p, **kw))) for p, kw in jobs]
     for t in threads:
         t.start()
@@ -93,8 +94,11 @@ def test_each_row_keeps_its_own_max_tokens_and_stop(tiny_dir):
     solo = make(tiny_dir)
     for p, kw in jobs:
         assert same(out[p], solo.generate(p, **kw))
-    assert out["a b c"].output_tokens == 3 and out["a b c"].finish_reason == "length"
-    assert out["d e f"].completion == "f" and out["d e f"].finish_reason == "stop" and out["d e f"].output_tokens == 8
+    assert out["a b c"].output_tokens == 3
+    assert out["a b c"].finish_reason == "length"
+    assert out["d e f"].completion == "f"
+    assert out["d e f"].finish_reason == "stop"
+    assert out["d e f"].output_tokens == 8
 
 
 def test_sampled_calls_run_alone_with_their_seed(tiny_dir):
@@ -104,16 +108,19 @@ def test_sampled_calls_run_alone_with_their_seed(tiny_dir):
     b._generate_rows = lambda prompts, *a, **k: (sizes.append(len(prompts)), orig(prompts, *a, **k))[1]
     x = b.generate("a b", temperature=1.0, top_p=1.0, top_k=0, seed=3)
     y = b.generate("a b", temperature=1.0, top_p=1.0, top_k=0, seed=3)
-    assert sizes == [1, 1] and x.completion == y.completion
+    assert sizes == [1, 1]
+    assert x.completion == y.completion
 
 
 def test_a_failed_batch_raises_in_every_caller(tiny_dir):
     b = make(tiny_dir, batch_size=2, batch_wait=0.01)
 
     def boom(*a, **k):
-        raise RuntimeError("decode failed")
+        msg = "decode failed"
+        raise RuntimeError(msg)
 
     b._generate_rows = boom
     with pytest.raises(RuntimeError, match="decode failed"):
         b.generate("a b")
-    assert b.concurrency == 2 and b.init_kwargs()["batch_size"] == 2
+    assert b.concurrency == 2
+    assert b.init_kwargs()["batch_size"] == 2

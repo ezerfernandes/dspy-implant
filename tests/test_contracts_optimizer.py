@@ -11,6 +11,7 @@ from dspy.lm15 import Message, Response, TextPart, Usage, response_to_events
 from dspy_implant import ImplantBackend, ImplantOptimizer
 from dspy_implant import optimizer as optimizer_mod
 from dspy_implant.backend import ImplantCall, ImplantWrite
+
 from fakes import FakeBackend, fake_writer, sums
 from test_backend import KW
 from tiny import make_tiny_model
@@ -72,7 +73,9 @@ def test_when_no_pass_is_left_for_the_pool_no_implant_is_kept(tmp_path, caplog):
     with caplog.at_level(logging.WARNING, logger="dspy_implant.optimizer"):
         compiled = compile_with(tmp_path, PoolBackend(), max_passes=1, compile_kwargs={"teacher": dspy.Predict("question -> answer")})
     rep = compiled.implant_report
-    assert compiled.implants == () and rep["implants"] == [] and "no pass left" in rep["pruning"]["note"]
+    assert compiled.implants == ()
+    assert rep["implants"] == []
+    assert "no pass left" in rep["pruning"]["note"]
     assert [p["label"] for p in rep["passes"]] == ["baseline"]
     assert rep["final_check"]["paired"]["gain"] == 0.0  # the final check is free and still runs: same program both sides
     assert any("ignores `teacher`" in r.getMessage() for r in caplog.records)
@@ -89,8 +92,11 @@ def test_a_model_id_becomes_one_greedy_batched_backend(tmp_path):
     tiny = make_tiny_model(tmp_path / "tiny")
     opt = ImplantOptimizer(credit, student_model=str(tiny), backend_kwargs={"device": "cpu", "dtype": "float32", "max_tokens": 7, "cache_dir": False})
     backend = opt.backend
-    assert isinstance(backend, ImplantBackend) and backend is opt.backend  # built once, lazily
-    assert backend.temperature == 0.0 and backend.batch_size == 8 and backend.max_tokens == 7
+    assert isinstance(backend, ImplantBackend)
+    assert backend is opt.backend
+    assert backend.temperature == 0.0
+    assert backend.batch_size == 8
+    assert backend.max_tokens == 7
     overridden = ImplantOptimizer(credit, student_model=str(tiny), backend_kwargs={**KW, "batch_size": 2}).backend
     assert overridden.batch_size == 2  # explicit backend_kwargs win over the defaults
 
@@ -109,5 +115,7 @@ def test_the_manifest_survives_missing_package_metadata(monkeypatch):
     monkeypatch.setattr(importlib.metadata, "version", version)
     monkeypatch.setattr(importlib.metadata, "distribution", no_distribution)
     versions = optimizer_mod._versions()
-    assert versions["gepa"] is None and versions["dspy"] == installed["dspy"] and versions["torch"] == installed["torch"]
+    assert versions["gepa"] is None
+    assert versions["dspy"] == installed["dspy"]
+    assert versions["torch"] == installed["torch"]
     assert "micromachines_commit" not in versions  # the git commit is best effort

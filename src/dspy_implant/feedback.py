@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import copy
 import re
-from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Any, Self
 
 import dspy
 
@@ -25,22 +25,33 @@ from dspy_implant.harness import score_with
 from dspy_implant.numbers import last_number, normalize
 from dspy_implant.registry import describe, trigger_text
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+
+    from dspy_implant.backend import ImplantBackend, ImplantCall
+
 _FIELD = re.compile(r"\[\[ ## (\w+) ## \]\]")
 _VALUE_SYMBOLS = set("0123456789") | {".", "-", "MN", "DOT"}  # output symbols that are part of a written value
 
 
 class RecordImplants(dspy.Module):
-    """Runs `program` and attaches the LM calls it made (with the implants' writes) to its prediction as
-    `prediction._implant_calls`. GEPA optimizes the wrapped program's predictors as usual."""
+    """Runs `program` and attaches the LM calls it made (with the implants' writes) to its prediction as `prediction._implant_calls`.
 
-    def __init__(self, program, backend):
+    GEPA optimizes the wrapped program's predictors as usual.
+    """
+
+    def __init__(self, program: dspy.Module, backend: ImplantBackend) -> None:
+        """Wrap `program`, recording the LM calls it makes on `backend`."""
         super().__init__()
         self.program = program
         self._backend = backend
 
-    def __deepcopy__(self, memo):
-        # GEPA (build_program) and copy_program deep-copy programs. Share the backend and the predictors' LMs (which hold
-        # the backend and its model) instead of copying them, as dspy_wsp.forward.copy_program does.
+    def __deepcopy__(self, memo: dict[int, Any]) -> Self:
+        """Deep-copy the program, sharing the backend and the predictors' LMs.
+
+        GEPA (build_program) and copy_program deep-copy programs. Share the backend and the predictors' LMs (which hold
+        the backend and its model) instead of copying them, as dspy_wsp.forward.copy_program does.
+        """
         new = self.__class__.__new__(self.__class__)
         memo[id(self)] = new
         preds = [p for _, p in self.named_predictors()]
@@ -51,26 +62,27 @@ class RecordImplants(dspy.Module):
             for k, v in self.__dict__.items():
                 setattr(new, k, v if k in ("_backend", "detailed_results") else copy.deepcopy(v, memo))
         finally:
-            for p, lm in zip(preds, lms):
+            for p, lm in zip(preds, lms, strict=True):
                 p.lm = lm
-        for (_, p), lm in zip(new.named_predictors(), lms):
+        for (_, p), lm in zip(new.named_predictors(), lms, strict=False):
             p.lm = lm
         return new
 
-    def forward(self, **kwargs):
+    def forward(self, **kwargs: Any) -> Any:
+        """Run the program and attach the LM calls it made to its prediction as `_implant_calls`."""
         with self._backend.record_calls() as calls:
             pred = self.program(**kwargs)
         if pred is not None:
-            pred._implant_calls = list(calls)
+            pred._implant_calls = list(calls)  # noqa: SLF001 - the attribute this module attaches and implant_calls reads back
         return pred
 
 
-def implant_calls(pred) -> list:
-    """The LM calls RecordImplants attached to a prediction ([] if none)."""
+def implant_calls(pred: Any) -> list[ImplantCall]:
+    """Return the LM calls RecordImplants attached to a prediction ([] if none)."""
     return list(getattr(pred, "_implant_calls", None) or [])
 
 
-def _spans(call) -> list[dict]:
+def _spans(call: ImplantCall) -> list[dict]:
     """Group a call's writes into runs of consecutive offsets per machine: one run is one thing the machine wrote."""
     runs: list[dict] = []
     for w in sorted(call.writes, key=lambda w: (w.machine, w.offset)):
@@ -91,16 +103,18 @@ def _locate(completion: str, text: str, cursor: int) -> tuple[int, str | None, s
     i = completion.find(text, cursor) if text else -1
     if i < 0:
         return cursor, None, ""
-    fields = [m for m in _FIELD.finditer(completion, 0, i)]
+    fields = list(_FIELD.finditer(completion, 0, i))
     field = fields[-1].group(1) if fields else None
     before = completion[max(fields[-1].end() if fields else 0, i - 40) : i].strip()
     return i + len(text), field, before
 
 
 def _copied(result: str, answer: str) -> bool:
-    """Whether the answer's last number is the implant's result. Whole numbers are compared, not substrings: a result
-    of 3 is not copied by an answer of 13, nor 112326 by 1112326. Uses dspy_implant.numbers (thousands separators,
-    the Unicode minus sign)."""
+    """Whether the answer's last number is the implant's result.
+
+    Whole numbers are compared, not substrings: a result of 3 is not copied by an answer of 13, nor 112326 by 1112326.
+    Uses dspy_implant.numbers (thousands separators, the Unicode minus sign).
+    """
     last = last_number(answer)
     if last is None:
         return False
@@ -111,7 +125,7 @@ def _copied(result: str, answer: str) -> bool:
 
 
 def implant_feedback(calls: Sequence, attached: Sequence[str], *, answer: str | None = None, answer_field: str = "answer") -> str:
-    """The implant part of the feedback for one prediction, from its LM calls (ImplantCall with writes)."""
+    """Return the implant part of the feedback for one prediction, from its LM calls (ImplantCall with writes)."""
     fires = []
     for call in calls:
         cursor = 0
@@ -148,14 +162,17 @@ class ImplantFeedback:
         attached: the attached machine names, or a callable returning them (e.g. lambda: backend.implants, so the
             feedback follows pruning).
         answer_field: the output field that should carry the implant's result.
+
     """
 
-    def __init__(self, metric: Callable, attached: Sequence[str] | Callable[[], Sequence[str]] = (), answer_field: str = "answer"):
+    def __init__(self, metric: Callable, attached: Sequence[str] | Callable[[], Sequence[str]] = (), answer_field: str = "answer") -> None:
+        """Store the user's metric, the attached machine names (or the callable returning them) and the answer field."""
         self.metric = metric
         self.attached = attached
         self.answer_field = answer_field
 
-    def __call__(self, gold, pred, trace=None, pred_name=None, pred_trace=None) -> dspy.Prediction:
+    def __call__(self, gold: dspy.Example, pred: Any, trace: Any = None, pred_name: str | None = None, pred_trace: Any = None) -> dspy.Prediction:  # noqa: ARG002 - GEPA's feedback-metric signature
+        """Score `pred` with the user's metric and return that score with the user's feedback plus the implant feedback."""
         score, user_feedback = score_with(self.metric, gold, pred)
         attached = tuple(self.attached() if callable(self.attached) else self.attached)
         answer = pred.get(self.answer_field) if pred is not None and hasattr(pred, "get") else None

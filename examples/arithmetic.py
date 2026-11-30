@@ -12,20 +12,31 @@ anthropic/claude-opus-5-5. `--writer-model scripted` uses an offline scripted wr
 instruction: for smoke runs and tests, not for results.
 """
 
+from __future__ import annotations
+
 import os
 
 os.environ.setdefault("MKL_CBWR", "COMPATIBLE")  # bit-reproducible CPU BLAS; set before torch is imported
 
-import argparse  # noqa: E402
-import json  # noqa: E402
-import sys  # noqa: E402
-from pathlib import Path  # noqa: E402
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-SMOKE = dict(n_train=24, holdout=8, n_val=8, max_passes=3, gepa_metric_calls=20, machines="calc_s4", max_tokens=256)
-FULL = dict(n_train=200, holdout=0.25, n_val=300, max_passes=30, gepa_metric_calls=None, machines="all", max_tokens=512)
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    import dspy
+
+    from dspy_implant import ImplantBackend
+
+SMOKE = {"n_train": 24, "holdout": 8, "n_val": 8, "max_passes": 3, "gepa_metric_calls": 20, "machines": "calc_s4", "max_tokens": 256}
+FULL = {"n_train": 200, "holdout": 0.25, "n_val": 300, "max_passes": 30, "gepa_metric_calls": None, "machines": "all", "max_tokens": 512}
 
 
-def parse_args(argv=None):
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Parse the command line; options not given take their `SMOKE` (with --smoke) or `FULL` value."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--smoke", action="store_true", help=f"tiny sizes and max_passes=3: {SMOKE}")
     ap.add_argument("--model", default="Qwen/Qwen3-0.6B", help="the student (a Hugging Face model id)")
@@ -55,7 +66,8 @@ def parse_args(argv=None):
     return args
 
 
-def make_writer(name):
+def make_writer(name: str | None) -> tuple[dspy.LM, str]:
+    """Return GEPA's writer LM and its name: `name`, else $DSPY_IMPLANT_WRITER, else anthropic/claude-opus-5-5 if ANTHROPIC_API_KEY is set."""
     import dspy
 
     from dspy_implant.arithmetic import scripted_writer
@@ -69,13 +81,15 @@ def make_writer(name):
     return dspy.LM(name, max_tokens=16000), name
 
 
-def make_backend(args):
+def make_backend(args: argparse.Namespace) -> ImplantBackend:
+    """Return the student backend for the parsed arguments."""
     from dspy_implant import ImplantBackend
 
     return ImplantBackend(args.model, device=args.device, dtype=args.dtype, temperature=0.0, max_tokens=args.max_tokens, batch_size=args.batch_size)
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
+    """Compile the program, print the valset scores, write `summary.json` to the run folder and return the summary."""
     args = parse_args(argv)
     import dspy
 

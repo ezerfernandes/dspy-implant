@@ -10,10 +10,17 @@ its feedback names the gold value.
 from __future__ import annotations
 
 import random
+from typing import TYPE_CHECKING, Any
 
 import dspy
 
 from dspy_implant.numbers import last_number  # one "last number" rule for the metric and the feedback
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Sequence
+
+    from dspy._vendor.lm15.types import StreamEvent
+    from dspy.lm15 import Request, Response
 
 OPS = ("+", "-", "*", "/")
 SYMBOLS = {
@@ -42,7 +49,8 @@ def _number(rng: random.Random, digits: tuple[int, int]) -> int:
     return rng.randint(10 ** (n - 1), 10**n - 1)
 
 
-def make_example(rng: random.Random, *, digits: tuple[int, int] = (3, 5), ops=OPS) -> dspy.Example:
+def make_example(rng: random.Random, *, digits: tuple[int, int] = (3, 5), ops: Sequence[str] = OPS) -> dspy.Example:
+    """Draw one question over `ops` from `rng`, with its exact integer result as `answer`."""
     op = rng.choice(tuple(ops))
     if op == "/":  # an exact integer result: the dividend is the divisor times a quotient
         b, q = _number(rng, digits), _number(rng, digits)
@@ -54,18 +62,19 @@ def make_example(rng: random.Random, *, digits: tuple[int, int] = (3, 5), ops=OP
     return dspy.Example(question=question, answer=str(result), op=op, a=a, b=b).with_inputs("question")
 
 
-def make_examples(n: int, *, seed: int, digits: tuple[int, int] = (3, 5), ops=OPS) -> list[dspy.Example]:
+def make_examples(n: int, *, seed: int, digits: tuple[int, int] = (3, 5), ops: Sequence[str] = OPS) -> list[dspy.Example]:
     """`n` questions from the seeded generator."""
     rng = random.Random(seed)
     return [make_example(rng, digits=digits, ops=ops) for _ in range(n)]
 
 
-def make_splits(n_train: int, n_val: int, *, seed: int = 0, digits: tuple[int, int] = (3, 5), ops=OPS) -> tuple[list, list]:
+def make_splits(n_train: int, n_val: int, *, seed: int = 0, digits: tuple[int, int] = (3, 5),
+                ops: Sequence[str] = OPS) -> tuple[list[dspy.Example], list[dspy.Example]]:
     """Train and val sets from separate seeded streams, with no question in both."""
     train = make_examples(n_train, seed=seed, digits=digits, ops=ops)
     seen = {ex.question for ex in train}
     rng = random.Random(f"val:{seed}")
-    val = []
+    val: list[dspy.Example] = []
     while len(val) < n_val:
         ex = make_example(rng, digits=digits, ops=ops)
         if ex.question not in seen:
@@ -74,18 +83,22 @@ def make_splits(n_train: int, n_val: int, *, seed: int = 0, digits: tuple[int, i
     return train, val
 
 
-def parse_integer(text) -> int | None:
-    """The last number in `text` if it is an integer, after removing thousands separators ('112,326', '112, 326',
-    '112 326') and reading the Unicode minus '−' as '-'. Answers often restate the question ('582 × 193 = 112326'), so the
-    last number is the answer; a decimal such as '112326.0' is not an integer answer."""
+def parse_integer(text: str | None) -> int | None:
+    """Return the last number in `text` if it is an integer, else None.
+
+    Thousands separators are removed first ('112,326', '112, 326', '112 326') and the Unicode minus '−' reads as '-'.
+    Answers often restate the question ('582 × 193 = 112326'), so the last number is the answer; a decimal such as
+    '112326.0' is not an integer answer.
+    """
     last = last_number(text)
     if last is None or "." in last:
         return None
     return int(last)
 
 
-def metric(example, pred, trace=None, pred_name=None, pred_trace=None) -> dspy.Prediction:
-    """Exact integer match on `answer`; the feedback names the gold value."""
+def metric(example: dspy.Example, pred: dspy.Prediction,
+           trace: list[Any] | None = None, pred_name: str | None = None, pred_trace: list[Any] | None = None) -> dspy.Prediction:  # noqa: ARG001 - GEPA's feedback-metric signature
+    """Score an exact integer match on `answer`; the feedback names the gold value."""
     answer = getattr(pred, "answer", None)
     got = parse_integer(answer)
     gold = int(example.answer)
@@ -96,15 +109,19 @@ def metric(example, pred, trace=None, pred_name=None, pred_trace=None) -> dspy.P
 
 
 class ScriptedWriter:
-    """An offline stand-in for the writer LM (a dspy engine): whatever GEPA asks, it proposes `instruction`, in the
-    format the reflection request asks for (JSON by default in DSPy 3.5). For smoke runs and tests only: a real run
-    uses a strong LM."""
+    """An offline stand-in for the writer LM (a dspy engine).
 
-    def __init__(self, instruction: str = SCRIPTED_INSTRUCTION):
+    Whatever GEPA asks, it proposes `instruction`, in the format the reflection request asks for (JSON by default in
+    DSPy 3.5). For smoke runs and tests only: a real run uses a strong LM.
+    """
+
+    def __init__(self, instruction: str = SCRIPTED_INSTRUCTION) -> None:
+        """Propose `instruction` on every request; `calls` counts the requests."""
         self.instruction = instruction
         self.calls = 0
 
-    def complete(self, request):
+    def complete(self, request: Request) -> Response:
+        """Answer `request` with `instruction`, in the format the request asks for."""
         import json
 
         from dspy.lm15 import Message, Response, TextPart, Usage
@@ -123,14 +140,16 @@ class ScriptedWriter:
         return Response(id=None, model="scripted-writer", message=Message.assistant([TextPart(text)]), finish_reason="stop",
                         usage=Usage(input_tokens=0, output_tokens=0, total_tokens=0))
 
-    def stream(self, request):
+    def stream(self, request: Request) -> Iterator[StreamEvent]:
+        """Stream the `complete` response as events."""
         from dspy.lm15 import response_to_events
 
         return response_to_events(self.complete(request))
 
-    def close(self):
-        pass
+    def close(self) -> None:
+        """Do nothing: the scripted writer holds no resources."""
 
 
 def scripted_writer(instruction: str = SCRIPTED_INSTRUCTION) -> dspy.LM:
+    """Return an uncached dspy.LM whose engine is a `ScriptedWriter` proposing `instruction`."""
     return dspy.LM("scripted/writer", engine=ScriptedWriter(instruction), cache=False)

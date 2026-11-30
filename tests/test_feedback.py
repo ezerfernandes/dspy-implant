@@ -9,6 +9,7 @@ from dspy_wsp.forward import copy_program
 from dspy_implant.backend import ImplantCall, ImplantWrite
 from dspy_implant.feedback import ImplantFeedback, RecordImplants, implant_feedback
 from dspy_implant.harness import Harness
+
 from fakes import FakeBackend, sums
 
 GOLD = dspy.Example(question="What is 582 × 193?", answer="112326").with_inputs("question")
@@ -65,18 +66,21 @@ def test_not_fired_lists_each_attached_machines_trigger():
 def test_the_users_feedback_is_kept_first():
     fb = ImplantFeedback(with_user_feedback, attached=["calc_s4"])
     wrong = fb(GOLD, pred_with("112426"))
-    assert wrong.score == 0.0 and wrong.feedback.startswith("Expected 112326, got 112426.\n\nImplant calc_s4 fired")
+    assert wrong.score == 0.0
+    assert wrong.feedback.startswith("Expected 112326, got 112426.\n\nImplant calc_s4 fired")
     silent = fb(GOLD, pred_with("112426", fired=False))
     assert silent.feedback.startswith("Expected 112326, got 112426.\n\nNo implant fired")
     right = fb(GOLD, pred_with("112326"))
-    assert right.score == 1.0 and right.feedback.startswith("Correct.\n\nImplant calc_s4 fired")
+    assert right.score == 1.0
+    assert right.feedback.startswith("Correct.\n\nImplant calc_s4 fired")
 
 
 def test_gepa_signature_and_attached_callable():
     attached = ["calc_s4"]
     fb = ImplantFeedback(exact, attached=lambda: attached)
     out = fb(GOLD, pred_with("1", fired=False), None, "predict", None)
-    assert isinstance(out, dspy.Prediction) and "calc_s4" in out.feedback
+    assert isinstance(out, dspy.Prediction)
+    assert "calc_s4" in out.feedback
     attached.clear()  # pruned away: nothing attached, nothing to suggest
     assert fb(GOLD, pred_with("1", fired=False)).feedback == "Score: 0.0."
 
@@ -86,7 +90,8 @@ def test_multiple_fires_use_the_last_result():
     extra = tuple(ImplantWrite(500 + i, "calc_s4", d, 0, d) for i, d in enumerate("7"))
     c = ImplantCall(**{**c.__dict__, "completion": c.completion.replace("[[ ## answer ## ]]\n7", "[[ ## answer ## ]]\nSo 3 + 4 = 7"), "writes": c.writes + extra})
     text = implant_feedback([c], ["calc_s4"], answer="So 3 + 4 = 7")
-    assert text.count("Implant calc_s4 fired") == 2 and "copied the implant's result (7)" in text
+    assert text.count("Implant calc_s4 fired") == 2
+    assert "copied the implant's result (7)" in text
 
 
 # --- RecordImplants -----------------------------------------------------------------------
@@ -95,7 +100,8 @@ def test_record_implants_attaches_calls_inside_a_harness_pass(tmp_path):
     program = RecordImplants(dspy.Predict("question -> answer"), backend)
     h = Harness(backend, ImplantFeedback(exact, attached=lambda: backend.implants), sums(3), run_dir=tmp_path / "run")
     fired = h.score_pass(program, ["calc_s4"])
-    assert fired.score == 1.0 and all("Implant calc_s4 fired" in r["feedback"] for r in fired.rows)
+    assert fired.score == 1.0
+    assert all("Implant calc_s4 fired" in r["feedback"] for r in fired.rows)
     assert all(len(r["calls"]) == 1 for r in fired.rows)  # the harness's outer recording still sees the calls
     silent = h.score_pass(program, [])
     assert all(r["feedback"] == "Score: 0.0." for r in silent.rows)  # nothing attached: no trigger list to suggest
@@ -105,7 +111,8 @@ def test_record_implants_shares_the_backend_when_copied():
     backend = FakeBackend()
     program = RecordImplants(dspy.ChainOfThought("question -> answer"), backend)
     for clone in (copy.deepcopy(program), program.deepcopy(), copy_program(program, backend.lm())):
-        assert clone._backend is backend and clone.program is not program.program
+        assert clone._backend is backend
+        assert clone.program is not program.program
     assert len(program.named_predictors()) == 1
 
 
@@ -116,7 +123,8 @@ def test_nested_recording_keeps_the_outer_list():
             pass  # an empty inner list equals an empty outer one: it must still leave by identity
         with dspy.context(lm=backend.lm(), adapter=dspy.ChatAdapter()):
             dspy.Predict("question -> answer")(question="What is 1 + 2?")
-    assert len(outer) == 1 and inner == []
+    assert len(outer) == 1
+    assert inner == []
 
 
 @pytest.mark.parametrize("answer", ["112,326", "112 326", " 112326 ", "582 × 193 = 112326.", "112, 326"])
@@ -128,13 +136,16 @@ def test_copy_check_ignores_separators(answer):
 def test_copy_check_compares_whole_numbers_not_substrings(answer):
     """An answer that merely contains the result's digits did not copy it: the feedback must report the disagreement."""
     text = implant_feedback([call_with(answer)], ["calc_s4"], answer=answer)
-    assert "but the `answer` field says" in text and "copied" not in text
+    assert "but the `answer` field says" in text
+    assert "copied" not in text
 
 
 def test_copy_check_reads_the_unicode_minus():
     from dspy_implant.feedback import _copied
 
-    assert _copied("-333", "−333") and _copied("-333", "123 − 456 = −333") and not _copied("-333", "333")
+    assert _copied("-333", "−333")
+    assert _copied("-333", "123 − 456 = −333")
+    assert not _copied("-333", "333")
     c = call_with("x")
     neg = ImplantCall(**{**c.__dict__, "writes": tuple(ImplantWrite(i, "calc_s4", d, 0, d) for i, d in enumerate("-333"))})
     assert "copied the implant's result (-333)" in implant_feedback([neg], ["calc_s4"], answer="−333")

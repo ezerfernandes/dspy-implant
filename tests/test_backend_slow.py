@@ -13,7 +13,7 @@ pytestmark = pytest.mark.slow
 DEVICE = os.environ.get("DSPY_IMPLANT_TEST_DEVICE", "cpu")  # e.g. cuda on the GPU machine (see docs/gpu-run.md)
 
 MODEL = "Qwen/Qwen3-0.6B"
-KW = dict(device=DEVICE, dtype="float32", temperature=0.0, max_tokens=24)
+KW = {"device": DEVICE, "dtype": "float32", "temperature": 0.0, "max_tokens": 24}
 
 # demo.py's prompt from micromachines: the model writes its own 'a * b =' and the calculator writes the digits
 CALC_PROMPT = ("Q: What is 48 * 27?\nA: 48 * 27 = 1296.\n\n"
@@ -75,7 +75,8 @@ def test_no_trigger_text_gives_bit_identical_logits(backend):
     p = chat(backend, "Describe a quiet morning in two sentences.")
     quiet = backend.generate(p)
     backend.set_implants([])
-    assert quiet.writes == () and quiet.completion == backend.generate(p).completion
+    assert quiet.writes == ()
+    assert quiet.completion == backend.generate(p).completion
 
 
 def test_lm_works_with_dspy_predict(backend):
@@ -85,4 +86,5 @@ def test_lm_works_with_dspy_predict(backend):
     with dspy.context(lm=backend.lm(), adapter=dspy.ChatAdapter()), backend.record_calls() as calls:
         pred = dspy.Predict("question -> answer")(question="What is the capital of France?")
     assert "Paris" in pred.answer
-    assert calls and all(type(c).__name__ == "ImplantCall" for c in calls)
+    assert calls
+    assert all(type(c).__name__ == "ImplantCall" for c in calls)

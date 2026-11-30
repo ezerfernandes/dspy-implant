@@ -10,6 +10,7 @@ from dspy_implant.arithmetic import ScriptedWriter, scripted_writer
 from dspy_implant.backend import ImplantCall, ImplantWrite
 from dspy_implant.feedback import ImplantFeedback, RecordImplants, implant_feedback
 from dspy_implant.harness import Harness
+
 from fakes import FakeBackend, sums
 
 PROGRAM = dspy.Predict("question -> answer")
@@ -35,7 +36,8 @@ def test_an_empty_selection_is_refused_without_spending_a_pass(tmp_path):
     h = harness(tmp_path, max_passes=2)
     with pytest.raises(ValueError, match="no items"):
         h.score_pass(PROGRAM, ids=[])
-    assert h.budget.passes_used == 0 and not list((h.run_dir / "passes").iterdir())
+    assert h.budget.passes_used == 0
+    assert not list((h.run_dir / "passes").iterdir())
 
 
 def test_the_final_check_needs_a_valset(tmp_path):
@@ -57,8 +59,10 @@ def test_arms_without_a_pass_left_are_skipped_and_cost_nothing(tmp_path):
     h = harness(tmp_path, max_passes=1, valset=sums(3, start=100))
     h.score_pass(PROGRAM)
     check = h.final_check((PROGRAM, ()), (PROGRAM, ["calc_s4"]), arms={"prompt_only": (PROGRAM, ())})
-    assert check["arms_skipped"] == {"prompt_only": "no pass left"} and check["arms"] == {}
-    assert h.budget.passes_used == 1 and not (h.run_dir / "final_check" / "prompt_only.jsonl").exists()
+    assert check["arms_skipped"] == {"prompt_only": "no pass left"}
+    assert check["arms"] == {}
+    assert h.budget.passes_used == 1
+    assert not (h.run_dir / "final_check" / "prompt_only.jsonl").exists()
     assert check["paired"]["gain"] == 1.0  # the main comparison still ran
 
 
@@ -88,7 +92,9 @@ def test_an_answer_without_a_number_did_not_copy_the_result():
 
 def test_without_an_answer_field_only_the_fires_are_reported():
     text = implant_feedback([_fired_call("42")], ["calc_s4"], answer=None)
-    assert text.startswith("Implant calc_s4 fired") and "copied" not in text and "answer` field says" not in text
+    assert text.startswith("Implant calc_s4 fired")
+    assert "copied" not in text
+    assert "answer` field says" not in text
 
 
 def test_feedback_is_never_empty_even_with_nothing_to_say():
@@ -96,7 +102,8 @@ def test_feedback_is_never_empty_even_with_nothing_to_say():
     reported."""
     assert implant_feedback([], []) == ""
     out = ImplantFeedback(lambda gold, pred: 0.5, attached=())(dspy.Example(answer="1"), dspy.Prediction(answer="2"))
-    assert out.score == 0.5 and out.feedback == "Score: 0.5."
+    assert out.score == 0.5
+    assert out.feedback == "Score: 0.5."
 
 
 # --- scripted writer -----------------------------------------------------------------------
@@ -117,7 +124,7 @@ def test_an_unformatted_request_round_trips_through_gepas_own_extractor():
 
     class Request:
         system = None
-        messages = [Message.user("Propose a better instruction for the assistant.")]
+        messages = (Message.user("Propose a better instruction for the assistant."),)
 
     writer = ScriptedWriter("Do X, then stop.")
     text = writer.complete(Request()).message.text

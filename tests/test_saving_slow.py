@@ -53,7 +53,7 @@ def test_save_and_reload_in_a_fresh_process_gives_identical_greedy_outputs(tmp_p
     before = run_all(compiled)
     compiled.save(tmp_path / "program.json")
 
-    proc = subprocess.run([sys.executable, "-c", RUN, str(tmp_path / "program.json"), json.dumps(QUESTIONS)], capture_output=True, text=True, timeout=1800)
+    proc = subprocess.run([sys.executable, "-c", RUN, str(tmp_path / "program.json"), json.dumps(QUESTIONS)], capture_output=True, text=True, timeout=1800, check=False)
     assert proc.returncode == 0, proc.stderr[-4000:]
     after = json.loads(next(line for line in proc.stdout.splitlines() if line.startswith("RESULT "))[len("RESULT "):])
     print(json.dumps(before, indent=1))

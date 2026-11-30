@@ -4,7 +4,7 @@ import os
 # tests need it to be. Must be set before torch is imported.
 os.environ.setdefault("MKL_CBWR", "COMPATIBLE")
 
-import pytest  # noqa: E402
+import pytest
 
 pytest_plugins = ["pytester"]
 

@@ -12,6 +12,10 @@ what it then writes.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 # family -> its members, default first. Across families, upstream designs the arithmetic machines to split the work
 # (sum answers only where the calculator is silent; expr only with a '*' plus 3 numbers, a unary minus or outer brackets).
@@ -40,8 +44,11 @@ BROKEN: dict[str, str] = {
 
 @dataclass(frozen=True)
 class Trigger:
-    """How the student makes a machine fire. `text` is written for the GEPA feedback; `example` is a string that ends at
-    the point where the machine writes (checked on Qwen3-0.6B by the slow registry test)."""
+    """How the student makes a machine fire.
+
+    `text` is written for the GEPA feedback; `example` is a string that ends at the point where the machine writes
+    (checked on Qwen3-0.6B by the slow registry test).
+    """
 
     text: str
     example: str | None
@@ -117,7 +124,7 @@ TRIGGERS: dict[str, Trigger] = {
 
 
 def family_of(name: str) -> str:
-    """The family of a machine. A machine outside FAMILIES (e.g. one a writer built) is its own family."""
+    """Return the family of a machine. A machine outside FAMILIES (e.g. one a writer built) is its own family."""
     for fam, members in FAMILIES.items():
         if name in members:
             return fam
@@ -125,32 +132,37 @@ def family_of(name: str) -> str:
 
 
 def default_machines() -> tuple[str, ...]:
-    """The default machine of every family: what `machines="all"` attaches."""
+    """Return the default machine of every family: what `machines="all"` attaches."""
     return tuple(members[0] for members in FAMILIES.values())
 
 
-def resolve_machines(machines) -> tuple[str, ...]:
+def resolve_machines(machines: str | Iterable[str]) -> tuple[str, ...]:
     """Validate `machines` (a list of spec names, or "all") and return the names to attach.
 
-    Raises ValueError for an unknown name, a broken spec, a repeated name, or two machines from one family."""
+    Raises ValueError for an unknown name, a broken spec, a repeated name, or two machines from one family.
+    """
     from micromachines import SPECS
 
     if isinstance(machines, str):
         if machines != "all":
-            raise ValueError(f"machines must be a list of machine names or 'all', not {machines!r}")
+            msg = f"machines must be a list of machine names or 'all', not {machines!r}"
+            raise ValueError(msg)
         return default_machines()
     names = tuple(machines)
     for n in names:
         if n not in SPECS:
-            raise ValueError(f"unknown machine {n!r}; known machines: {', '.join(sorted(SPECS))}")
+            msg = f"unknown machine {n!r}; known machines: {', '.join(sorted(SPECS))}"
+            raise ValueError(msg)
         if n in BROKEN:
-            raise ValueError(f"machine {n!r} cannot be attached: {BROKEN[n]}")
+            msg = f"machine {n!r} cannot be attached: {BROKEN[n]}"
+            raise ValueError(msg)
     seen: dict[str, str] = {}
     for n in names:
         fam = family_of(n)
         if fam in seen:
             what = f"{n!r} is listed twice" if seen[fam] == n else f"{seen[fam]!r} and {n!r} are both in the {fam!r} family"
-            raise ValueError(f"{what}: variants of one machine write on the same span and their writes add, so attach at most one per family")
+            msg = f"{what}: variants of one machine write on the same span and their writes add, so attach at most one per family"
+            raise ValueError(msg)
         seen[fam] = n
     return names
 
@@ -173,6 +185,6 @@ def describe(name: str) -> str:
 
 
 def trigger_text(name: str) -> str | None:
-    """What the student should write to make `name` fire (None for a machine without one)."""
+    """Return what the student should write to make `name` fire (None for a machine without one)."""
     t = TRIGGERS.get(name)
     return t.text if t else None

@@ -21,10 +21,12 @@ many GEPA used.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.metadata
 import json
 import logging
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, Self, override
 
 import dspy
 from dspy.teleprompt.teleprompt import Teleprompter
@@ -34,27 +36,41 @@ from dspy_implant.feedback import ImplantFeedback, RecordImplants
 from dspy_implant.harness import BudgetExhausted, Harness
 from dspy_implant.registry import resolve_machines
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Iterator, Mapping
+
+    from dspy_implant.backend import ImplantBackend
+
 logger = logging.getLogger(__name__)
 
 GEPA_BUDGET_KEYS = ("auto", "max_full_evals", "max_metric_calls")
 
 
 class ImplantProgram(RecordImplants):
-    """A program running on an ImplantBackend: every call uses `adapter` (DSPy 3.5's own default is XMLAdapter; the
-    implants' triggers were worked out for ChatAdapter) and records the implants' writes on its prediction. With
-    `implants` set (a compiled program), the call first makes sure exactly those machines are attached; with None
-    (during optimization) it leaves the backend's attached set alone."""
+    """A program running on an ImplantBackend.
 
-    def __init__(self, program, backend, *, adapter=None, implants=None):
+    Every call uses `adapter` (DSPy 3.5's own default is XMLAdapter; the implants' triggers were worked out for
+    ChatAdapter) and records the implants' writes on its prediction. With `implants` set (a compiled program), the call
+    first makes sure exactly those machines are attached; with None (during optimization) it leaves the backend's
+    attached set alone.
+    """
+
+    def __init__(self, program: dspy.Module, backend: ImplantBackend, *, adapter: dspy.Adapter | None = None,
+                 implants: Iterable[str] | None = None) -> None:
+        """Wrap `program` running on `backend`, with `adapter` (default dspy.ChatAdapter()) and, if given, `implants`."""
         super().__init__(program, backend)
         self._adapter = adapter if adapter is not None else dspy.ChatAdapter()
         self.implants = None if implants is None else tuple(implants)
 
     # --- saving -----------------------------------------------------------------------
-    def dump_state(self, json_mode=True):
-        """The student program's own state (so a plain `program.load(path, allow_unsafe_lm_state=True)` works too), with
-        the LM's backend recorded with this program's implants, plus an `implant` block: the implants, host and
-        revision, chat template kwargs, veto (and its cache path), adapter and manifest."""
+    @override
+    def dump_state(self, json_mode: bool = True) -> dict[str, Any]:
+        """Return the student program's own state plus an `implant` block.
+
+        The state is the student program's own (so a plain `program.load(path, allow_unsafe_lm_state=True)` works too),
+        with the LM's backend recorded with this program's implants, plus an `implant` block: the implants, host and
+        revision, chat template kwargs, veto (and its cache path), adapter and manifest.
+        """
         state = self.program.dump_state(json_mode=json_mode)
         if self.implants is not None:
             for backend_state in _backend_states(state):
@@ -75,7 +91,8 @@ class ImplantProgram(RecordImplants):
         }
         return state
 
-    def load_state(self, state, *, allow_unsafe_lm_state=False):
+    @override
+    def load_state(self, state: dict[str, Any], *, allow_unsafe_lm_state: bool = False) -> Self:
         """Load a saved ImplantProgram (or plain program) state: rebuilds the backend through the LM state and re-binds it."""
         self.program.load_state({k: v for k, v in state.items() if k not in ("implant", "metadata")}, allow_unsafe_lm_state=allow_unsafe_lm_state)
         info = state.get("implant") or {}
@@ -90,7 +107,9 @@ class ImplantProgram(RecordImplants):
             self.implant_manifest = info["manifest"]
         return self
 
-    def forward(self, **kwargs):
+    @override
+    def forward(self, **kwargs: Any) -> Any:
+        """Run the program with `adapter`, first attaching this program's implants (when set) if the backend holds others."""
         if self.implants is not None and tuple(self._backend.implants) != self.implants:
             self._backend.set_implants(self.implants)
         with dspy.context(adapter=self._adapter):
@@ -100,14 +119,18 @@ class ImplantProgram(RecordImplants):
 ADAPTERS = ("ChatAdapter", "JSONAdapter", "XMLAdapter")
 
 
-def adapter_from_name(name: str):
-    """The DSPy adapter a saved program names. Only known adapters: a saved file must not choose what gets called."""
+def adapter_from_name(name: str) -> dspy.Adapter:
+    """Return the DSPy adapter a saved program names.
+
+    Only known adapters: a saved file must not choose what gets called.
+    """
     if name not in ADAPTERS:
-        raise ValueError(f"unknown adapter {name!r} in the saved program; expected one of {', '.join(ADAPTERS)}")
+        msg = f"unknown adapter {name!r} in the saved program; expected one of {', '.join(ADAPTERS)}"
+        raise ValueError(msg)
     return getattr(dspy, name)()
 
 
-def _backend_states(state):
+def _backend_states(state: object) -> Iterator[dict[str, Any]]:
     """Every ImplantBackend's constructor arguments inside a dumped program state (a Predict dumps flat, a Module by name)."""
     if isinstance(state, dict):
         engine = state.get("engine")
@@ -119,7 +142,7 @@ def _backend_states(state):
             yield from _backend_states(value)
 
 
-def _program_backend(program):
+def _program_backend(program: dspy.Module) -> ImplantBackend | None:
     for _, p in program.named_predictors():
         engine = getattr(getattr(p, "lm", None), "engine", None)
         if engine is not None and hasattr(engine, "backend") and hasattr(engine.backend, "set_implants"):
@@ -127,12 +150,15 @@ def _program_backend(program):
     return None
 
 
-def load_compiled(path, program, *, allow_unsafe_lm_state: bool = True, **backend_overrides) -> "ImplantProgram":
-    """Load a program saved with `compiled.save(path)` into `program` (a fresh copy of the student, e.g.
-    dspy.ChainOfThought("question -> answer")) and return it as an ImplantProgram: the backend is rebuilt from the saved
-    state (host, revision, chat template, implants, veto), the saved adapter is used, and the implants are attached.
-    `backend_overrides` replace saved backend arguments before it is built, e.g. device="cuda" for a program saved on a
-    CPU machine. allow_unsafe_lm_state=True is required to rebuild a custom engine; load only files you trust."""
+def load_compiled(path: str | Path, program: dspy.Module, *, allow_unsafe_lm_state: bool = True, **backend_overrides: Any) -> ImplantProgram:
+    """Load a program saved with `compiled.save(path)` into `program` and return it as an ImplantProgram.
+
+    `program` is a fresh copy of the student, e.g. dspy.ChainOfThought("question -> answer"). The backend is rebuilt
+    from the saved state (host, revision, chat template, implants, veto), the saved adapter is used, and the implants
+    are attached. `backend_overrides` replace saved backend arguments before it is built, e.g. device="cuda" for a
+    program saved on a CPU machine. allow_unsafe_lm_state=True is required to rebuild a custom engine; load only files
+    you trust.
+    """
     import orjson
 
     state = orjson.loads(Path(path).read_bytes())
@@ -141,32 +167,31 @@ def load_compiled(path, program, *, allow_unsafe_lm_state: bool = True, **backen
     program.load_state({k: v for k, v in state.items() if k not in ("implant", "metadata")}, allow_unsafe_lm_state=allow_unsafe_lm_state)
     backend = _program_backend(program)
     if backend is None:
-        raise ValueError(f"{path} does not hold an ImplantBackend LM: was it saved from a compiled ImplantProgram?")
+        msg = f"{path} does not hold an ImplantBackend LM: was it saved from a compiled ImplantProgram?"
+        raise ValueError(msg)
     info = state.get("implant") or {}
     compiled = ImplantProgram(program, backend, adapter=adapter_from_name(info.get("adapter") or "ChatAdapter"),
                               implants=info.get("implants") if info.get("implants") is not None else backend.implants)
     compiled.implant_manifest = info.get("manifest")
-    compiled._compiled = True
+    compiled._compiled = True  # noqa: SLF001 - DSPy's own compiled flag, set as DSPy's optimizers set it
     return compiled
 
 
-def _versions() -> dict:
-    out = {}
+def _versions() -> dict[str, str | None]:
+    out: dict[str, str | None] = {}
     for pkg in ("dspy-implant", "dspy", "dspy-wsp", "gepa", "micromachines", "torch", "transformers"):
         try:
             out[pkg] = importlib.metadata.version(pkg)
         except importlib.metadata.PackageNotFoundError:
             out[pkg] = None
-    try:  # micromachines is installed from git; record the commit
+    with contextlib.suppress(Exception):  # best effort: micromachines is installed from git; record the commit
         direct = importlib.metadata.distribution("micromachines").read_text("direct_url.json")
         if direct:
             out["micromachines_commit"] = json.loads(direct).get("vcs_info", {}).get("commit_id")
-    except Exception:  # noqa: BLE001 - best effort
-        pass
     return out
 
 
-def _instructions(program) -> dict:
+def _instructions(program: dspy.Module) -> dict[str, str]:
     return {name: p.signature.instructions for name, p in program.named_predictors()}
 
 
@@ -188,16 +213,22 @@ class ImplantOptimizer(Teleprompter):
         freeze_host: must be True in v0.1 (RL on the host arrives in v0.3).
         adapter: the DSPy adapter the student runs with (default dspy.ChatAdapter()).
         backend_kwargs: extra ImplantBackend arguments when student_model is an id.
+
     """
 
-    def __init__(self, metric, *, writer_lm=None, student_model="Qwen/Qwen3-0.6B", machines="all", max_implants: int = 5, max_passes: int = 30,
-                 holdout: int | float = 0.25, holdout_key=None, run_dir=None, seed: int = 0, fallback_if_worse: bool = False, gepa_kwargs=None,
-                 freeze_host: bool = True, adapter=None, backend_kwargs=None):
+    def __init__(self, metric: Callable[..., Any], *, writer_lm: dspy.LM | None = None,
+                 student_model: str | ImplantBackend = "Qwen/Qwen3-0.6B", machines: str | Iterable[str] = "all", max_implants: int = 5,
+                 max_passes: int = 30, holdout: float = 0.25, holdout_key: Callable[[dspy.Example], Any] | None = None,
+                 run_dir: str | Path | None = None, seed: int = 0, fallback_if_worse: bool = False, gepa_kwargs: Mapping[str, Any] | None = None,
+                 freeze_host: bool = True, adapter: dspy.Adapter | None = None, backend_kwargs: Mapping[str, Any] | None = None) -> None:
+        """Check the settings and resolve `machines` into the candidate pool; the arguments are described on the class."""
         super().__init__()
         if not freeze_host:
-            raise NotImplementedError("freeze_host=False (RL on the host to strengthen its wiring to the implants) is planned for v0.3")
+            msg = "freeze_host=False (RL on the host to strengthen its wiring to the implants) is planned for v0.3"
+            raise NotImplementedError(msg)
         if not holdout:
-            raise ValueError("ImplantOptimizer needs a holdout: GEPA selects prompts and pruning scores implants on it")
+            msg = "ImplantOptimizer needs a holdout: GEPA selects prompts and pruning scores implants on it"
+            raise ValueError(msg)
         self.metric = metric
         self.writer_lm = writer_lm
         self.student_model = student_model
@@ -215,7 +246,8 @@ class ImplantOptimizer(Teleprompter):
         self._backend = None
 
     @property
-    def backend(self):
+    def backend(self) -> ImplantBackend:
+        """The student's ImplantBackend: `student_model` itself if it is one, else built from the id on first use."""
         if self._backend is None:
             if hasattr(self.student_model, "set_implants"):
                 self._backend = self.student_model
@@ -225,16 +257,24 @@ class ImplantOptimizer(Teleprompter):
                 self._backend = ImplantBackend(self.student_model, **{"temperature": 0.0, "batch_size": 8, **self.backend_kwargs})
         return self._backend
 
-    def compile(self, student, *, trainset, teacher=None, valset=None, **kwargs):
+    @override
+    def compile(self, student: dspy.Module, *, trainset: list[dspy.Example], teacher: dspy.Module | None = None,
+                valset: list[dspy.Example] | None = None, **kwargs: Any) -> ImplantProgram:
+        """Compile `student`: baseline, pool, GEPA, pruning and the final check (see the module docstring).
+
+        `teacher` and any other keyword arguments are ignored. Returns an ImplantProgram with the kept implants, its
+        `implant_report` and `implant_manifest`.
+        """
         if teacher is not None:
             logger.warning("ImplantOptimizer ignores `teacher`")
         if self.writer_lm is None and "instruction_proposer" not in self.gepa_kwargs:
-            raise ValueError("ImplantOptimizer needs writer_lm: GEPA uses it as the reflection LM")
+            msg = "ImplantOptimizer needs writer_lm: GEPA uses it as the reflection LM"
+            raise ValueError(msg)
         backend = self.backend
         h = Harness(backend, self.metric, trainset, valset=valset, holdout=self.holdout, holdout_key=self.holdout_key, max_passes=self.max_passes,
                     run_dir=self.run_dir, seed=self.seed, adapter=self.adapter)
         original = ImplantProgram(copy_program(student, backend.lm()), backend, adapter=self.adapter)
-        report: dict = {"pool": list(self.pool), "max_implants": self.max_implants}
+        report: dict[str, Any] = {"pool": list(self.pool), "max_implants": self.max_implants}
 
         # 1. baseline on the holdout, no implants
         baseline = h.score_pass(original, (), split="holdout", label="baseline")
@@ -250,9 +290,8 @@ class ImplantOptimizer(Teleprompter):
         # 5. final check on the hidden valset
         compiled = ImplantProgram(optimized.program, backend, adapter=self.adapter, implants=kept)
         if h.valset:
-            arms = {}
-            if h.budget.passes_left >= 2:  # optional arms, one pass each
-                arms = {"prompt_only": (optimized, ()), "implants_only": (original, kept)}
+            optional_arms = {"prompt_only": (optimized, ()), "implants_only": (original, kept)}
+            arms = optional_arms if h.budget.passes_left >= len(optional_arms) else {}  # optional arms, one pass each
             check = h.final_check((original, ()), (compiled, kept), fallback_if_worse=self.fallback_if_worse, arms=arms)
             report["final_check"] = check
             if check["fallback"]:
@@ -270,11 +309,11 @@ class ImplantOptimizer(Teleprompter):
         full = h.write_report(report)
         compiled.implant_report = full
         compiled.implant_manifest = manifest
-        compiled._compiled = True
+        compiled._compiled = True  # noqa: SLF001 - DSPy's own compiled flag, set as DSPy's optimizers set it
         return compiled
 
     # --- step 3 -----------------------------------------------------------------------
-    def _gepa(self, program, h: Harness, backend):
+    def _gepa(self, program: ImplantProgram, h: Harness, backend: ImplantBackend) -> tuple[ImplantProgram, dict[str, Any]]:
         kwargs = dict(self.gepa_kwargs)
         if not any(kwargs.get(k) is not None for k in GEPA_BUDGET_KEYS):
             kwargs["max_metric_calls"] = 4 * (len(h.practice) + len(h.holdout))
@@ -298,9 +337,9 @@ class ImplantOptimizer(Teleprompter):
         return optimized, info
 
     # --- step 4 -----------------------------------------------------------------------
-    def _prune(self, optimized, h: Harness):
+    def _prune(self, optimized: ImplantProgram, h: Harness) -> tuple[tuple[str, ...], dict[str, Any]]:
         pool = tuple(self.pool)
-        info: dict = {"contributions": {}, "dropped": {}}
+        info: dict[str, Any] = {"contributions": {}, "dropped": {}}
         try:
             full = h.score_pass(optimized, pool, split="holdout", label="pool")
         except BudgetExhausted:
@@ -330,7 +369,7 @@ class ImplantOptimizer(Teleprompter):
         return kept, info
 
     # --- manifest ---------------------------------------------------------------------
-    def _manifest(self, backend, kept) -> dict:
+    def _manifest(self, backend: ImplantBackend, kept: tuple[str, ...]) -> dict[str, Any]:
         return {
             "machines": list(kept),
             "pool": list(self.pool),

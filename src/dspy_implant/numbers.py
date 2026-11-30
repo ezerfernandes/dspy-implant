@@ -14,16 +14,17 @@ NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
 MINUS_SIGNS = str.maketrans({"−": "-"})
 
 
-def normalize(text) -> str:
+def normalize(text: object) -> str:
     """Unicode minus to '-', thousands separators removed."""
     return THOUSANDS.sub("", str(text or "").translate(MINUS_SIGNS))
 
 
-def numbers(text) -> list[str]:
+def numbers(text: object) -> list[str]:
     """Every number in `text`, after `normalize`, as written ('-333', '112326', '463628.0')."""
     return NUMBER.findall(normalize(text))
 
 
-def last_number(text) -> str | None:
+def last_number(text: object) -> str | None:
+    """Return the answer in `text`: its last number after `normalize`, or None if it has none."""
     found = numbers(text)
     return found[-1] if found else None

@@ -26,7 +26,7 @@ def test_lists_are_validated_and_keep_their_order():
     assert resolve_machines([]) == ()
 
 
-@pytest.mark.parametrize("names, match", [
+@pytest.mark.parametrize(("names", "match"), [
     (["calc_s9"], "unknown machine 'calc_s9'"),
     (["calc_s3", "calc_s4"], "'calc_s3' and 'calc_s4' are both in the 'calc' family"),
     (["sum", "liesnat", "sum_fn"], "'sum' and 'sum_fn' are both in the 'sum' family"),
@@ -50,7 +50,8 @@ def test_a_machine_outside_the_families_is_its_own_family(monkeypatch):
     monkeypatch.setitem(SPECS, "writer_made", {"out": ["Z"]})
     assert family_of("writer_made") == "writer_made"
     assert resolve_machines(["calc_s4", "writer_made"]) == ("calc_s4", "writer_made")
-    assert describe("writer_made") == "machine writer_made" and trigger_text("writer_made") is None
+    assert describe("writer_made") == "machine writer_made"
+    assert trigger_text("writer_made") is None
 
 
 def test_descriptions():
@@ -61,7 +62,9 @@ def test_descriptions():
 
 
 def test_veto_machines():
-    assert needs_veto("calc_s4") and not needs_veto("calc_s3") and not needs_veto("sum_fn")
+    assert needs_veto("calc_s4")
+    assert not needs_veto("calc_s3")
+    assert not needs_veto("sum_fn")
 
 
 def _alts(text):
@@ -71,7 +74,8 @@ def _alts(text):
 @pytest.mark.parametrize("name", DEFAULTS)
 def test_every_default_machine_has_a_trigger_text(name):
     text = trigger_text(name)
-    assert text and len(text) > 40
+    assert text
+    assert len(text) > 40
     t = registry.TRIGGERS[name]
     if t.example is None:
         assert name == "logic_nat"  # needs a question in its closed 50-object vocabulary; checked by hand only
@@ -83,5 +87,7 @@ def test_every_default_machine_has_a_trigger_text(name):
 
 def test_calculator_trigger_text():
     text = trigger_text("calc_s4")
-    assert "`a * b =`" in text and "after `=`" in text and "start of an output field" in text
+    assert "`a * b =`" in text
+    assert "after `=`" in text
+    assert "start of an output field" in text
     assert trigger_text("calc_s3") == text

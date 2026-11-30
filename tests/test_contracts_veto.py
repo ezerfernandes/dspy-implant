@@ -9,6 +9,7 @@ import torch
 
 from dspy_implant import veto as veto_mod
 from dspy_implant.backend import ImplantBackend
+
 from test_backend import KW
 from tiny import WORDS, make_tiny_model
 
@@ -68,12 +69,15 @@ def fake_fit(monkeypatch):
 def test_without_a_cache_nothing_is_persisted(backend, fake_fit):
     v = veto_mod.load_or_solve_veto(backend.model, backend.tokenizer, host_key="h", cache_dir=None, log=lambda *a: None)
     assert torch.equal(v, torch.full((4,), 2.0))
-    assert fake_fit["existed_during_fetch"] and not fake_fit["dir"].exists()  # a temporary folder, removed afterwards
+    assert fake_fit["existed_during_fetch"]
+    assert not fake_fit["dir"].exists()
 
 
 def test_with_a_cache_the_data_and_the_veto_are_kept_for_this_host(backend, fake_fit, tmp_path):
     v = veto_mod.load_or_solve_veto(backend.model, backend.tokenizer, host_key="h", cache_dir=tmp_path, log=lambda *a: None)
     assert fake_fit["dir"] == tmp_path
     saved = torch.load(veto_mod.veto_path(tmp_path, "h"))
-    assert torch.equal(saved["v"], v) and saved["host"] == "h" and saved["report"] == {"number_endings": 1}
+    assert torch.equal(saved["v"], v)
+    assert saved["host"] == "h"
+    assert saved["report"] == {"number_endings": 1}
     assert veto_mod.veto_path(tmp_path, "h") != veto_mod.veto_path(tmp_path, "another host")

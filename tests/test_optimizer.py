@@ -10,6 +10,7 @@ import dspy
 import pytest
 
 from dspy_implant import ImplantOptimizer, ImplantProgram
+
 from fakes import FakeBackend, fake_writer, sums
 
 INSTRUCTION = "Use the calculator: TRIGGER. Answer with the number only."
@@ -34,54 +35,77 @@ def test_compile_runs_all_five_steps_and_accounts_the_budget(tmp_path):
     run_dir = tmp_path / "run"
 
     # 1. baseline: no implants, holdout
-    assert rep["baseline"]["holdout_score"] == 0.0 and rep["passes"][0]["label"] == "baseline" and rep["passes"][0]["implants"] == []
+    assert rep["baseline"]["holdout_score"] == 0.0
+    assert rep["passes"][0]["label"] == "baseline"
+    assert rep["passes"][0]["implants"] == []
     # 2+3. GEPA ran with the pool attached and adopted the writer's instruction
     (after,) = rep["gepa"]["instructions_after"].values()  # one predictor
     (before,) = rep["gepa"]["instructions_before"].values()
-    assert engine.calls >= 1 and "TRIGGER" in after and "TRIGGER" not in before
-    assert rep["gepa"]["budget"] == {"max_metric_calls": 40} and rep["gepa"]["metric_calls_used"] <= 40
+    assert engine.calls >= 1
+    assert "TRIGGER" in after
+    assert "TRIGGER" not in before
+    assert rep["gepa"]["budget"] == {"max_metric_calls": 40}
+    assert rep["gepa"]["metric_calls_used"] <= 40
     # 4. pruning: sum_fn never fired, dropped without a pass; calc_s4 ablated once, kept
     pr = rep["pruning"]
-    assert pr["pool_holdout_score"] == 1.0 and "never fired" in pr["dropped"]["sum_fn"] and pr["contributions"] == {"calc_s4": 1.0}
-    assert compiled.implants == ("calc_s4",) and rep["implants"] == ["calc_s4"]
+    assert pr["pool_holdout_score"] == 1.0
+    assert "never fired" in pr["dropped"]["sum_fn"]
+    assert pr["contributions"] == {"calc_s4": 1.0}
+    assert compiled.implants == ("calc_s4",)
+    assert rep["implants"] == ["calc_s4"]
     assert json.loads((run_dir / "selection.json").read_text())["implants"] == ["calc_s4"]
     # 5. final check, plus both arms while passes remain
     fc = rep["final_check"]
-    assert fc["original"]["score"] == 0.0 and fc["compiled"]["score"] == 1.0 and fc["paired"]["gain"] == 1.0 and fc["chosen"] == "compiled"
-    assert fc["arms"]["prompt_only"]["summary"]["score"] == 0.0 and fc["arms"]["implants_only"]["summary"]["score"] == 0.0
+    assert fc["original"]["score"] == 0.0
+    assert fc["compiled"]["score"] == 1.0
+    assert fc["paired"]["gain"] == 1.0
+    assert fc["chosen"] == "compiled"
+    assert fc["arms"]["prompt_only"]["summary"]["score"] == 0.0
+    assert fc["arms"]["implants_only"]["summary"]["score"] == 0.0
     # budget: baseline, pool, one ablation, two arms = 5 of 6; GEPA's calls are not passes
     assert [p["label"] for p in rep["passes"]] == ["baseline", "pool", "without:calc_s4", "arm:prompt_only", "arm:implants_only"]
-    assert [p["k"] for p in rep["passes"]] == [1, 2, 3, 4, 5] and rep["passes"][3]["split"] == "valset"
-    assert rep["budget"]["passes_used"] == 5 and rep["budget"]["max_passes"] == 6
+    assert [p["k"] for p in rep["passes"]] == [1, 2, 3, 4, 5]
+    assert rep["passes"][3]["split"] == "valset"
+    assert rep["budget"]["passes_used"] == 5
+    assert rep["budget"]["max_passes"] == 6
     assert sorted(p.name for p in (run_dir / "passes").iterdir()) == ["k001.jsonl", "k002.jsonl", "k003.jsonl"]
     assert {p.name for p in (run_dir / "final_check").iterdir()} >= {"original.jsonl", "compiled.jsonl", "prompt_only.jsonl", "implants_only.jsonl"}
     assert json.loads((run_dir / "report.json").read_text())["implants"] == ["calc_s4"]
     assert any((run_dir / "gepa").iterdir())
 
     # the compiled program: the optimized prompt, ChatAdapter, its implants re-attached when called
-    assert isinstance(compiled, ImplantProgram) and isinstance(compiled._adapter, dspy.ChatAdapter)
+    assert isinstance(compiled, ImplantProgram)
+    assert isinstance(compiled._adapter, dspy.ChatAdapter)
     backend.set_implants([])
-    assert compiled(question="What is 40 + 41?").answer.strip() == "81" and backend.implants == ("calc_s4",)
+    assert compiled(question="What is 40 + 41?").answer.strip() == "81"
+    assert backend.implants == ("calc_s4",)
     man = compiled.implant_manifest
-    assert man["machines"] == ["calc_s4"] and man["host"] == "fake/host" and man["adapter"] == "ChatAdapter"
-    assert man["versions"]["dspy-implant"] and man["versions"]["micromachines_commit"].startswith("ce65d7f")
+    assert man["machines"] == ["calc_s4"]
+    assert man["host"] == "fake/host"
+    assert man["adapter"] == "ChatAdapter"
+    assert man["versions"]["dspy-implant"]
+    assert man["versions"]["micromachines_commit"].startswith("ce65d7f")
 
 
 def test_a_short_budget_stops_cleanly(tmp_path):
-    compiled, backend, _ = run(tmp_path, max_passes=2)
+    compiled, _backend, _ = run(tmp_path, max_passes=2)
     rep = compiled.implant_report
     assert [p["label"] for p in rep["passes"]] == ["baseline", "pool"]
-    assert rep["pruning"]["contributions"] == {"calc_s4": None} and "ran out" in rep["pruning"]["note"]
+    assert rep["pruning"]["contributions"] == {"calc_s4": None}
+    assert "ran out" in rep["pruning"]["note"]
     assert compiled.implants == ("calc_s4",)  # fired but not ablated: kept
-    assert "arms" not in rep["final_check"] and rep["final_check"]["paired"]["gain"] == 1.0
+    assert "arms" not in rep["final_check"]
+    assert rep["final_check"]["paired"]["gain"] == 1.0
     assert rep["budget"]["passes_used"] == 2
 
 
 def test_no_gain_keeps_no_implants(tmp_path):
     compiled, _, _ = run(tmp_path, word="NEVER-PROPOSED")
     rep = compiled.implant_report
-    assert rep["pruning"]["pool_holdout_score"] == 0.0 and set(rep["pruning"]["dropped"]) == {"calc_s4", "sum_fn"}
-    assert compiled.implants == () and rep["final_check"]["paired"]["gain"] == 0.0
+    assert rep["pruning"]["pool_holdout_score"] == 0.0
+    assert set(rep["pruning"]["dropped"]) == {"calc_s4", "sum_fn"}
+    assert compiled.implants == ()
+    assert rep["final_check"]["paired"]["gain"] == 0.0
 
 
 def test_fallback_if_worse_returns_the_original(tmp_path, monkeypatch):
@@ -90,22 +114,23 @@ def test_fallback_if_worse_returns_the_original(tmp_path, monkeypatch):
     real = harness.Harness.final_check
 
     def worse(self, original, compiled, **kw):  # pretend the compiled program lost on valset
-        check = real(self, compiled, original, **kw)
-        return check
+        return real(self, compiled, original, **kw)
 
     monkeypatch.setattr(harness.Harness, "final_check", worse)
     compiled, _, _ = run(tmp_path, fallback_if_worse=True)
-    assert compiled.implant_report["final_check"]["fallback"] and compiled.implants == ()
+    assert compiled.implant_report["final_check"]["fallback"]
+    assert compiled.implants == ()
     assert all("TRIGGER" not in text for text in compiled.implant_report["instructions"].values())
 
 
 def test_no_valset_skips_the_final_check(tmp_path):
     compiled, _, _ = run(tmp_path, valset=False)
-    assert "final_check" not in compiled.implant_report and compiled.implants == ("calc_s4",)
+    assert "final_check" not in compiled.implant_report
+    assert compiled.implants == ("calc_s4",)
 
 
 def test_argument_checks(tmp_path):
-    with pytest.raises(NotImplementedError, match="v0.3"):
+    with pytest.raises(NotImplementedError, match=r"v0\.3"):
         ImplantOptimizer(exact, student_model=FakeBackend(), freeze_host=False)
     with pytest.raises(ValueError, match="holdout"):
         ImplantOptimizer(exact, student_model=FakeBackend(), holdout=0)

@@ -38,14 +38,15 @@ def exact(example, pred):
 
 def test_tiny_real_run_writes_report(tmp_path):
     import dspy
-    from fakes import fake_writer
 
     from dspy_implant import ImplantBackend, ImplantOptimizer
+
+    from fakes import fake_writer
 
     rng = random.Random(0)
     trainset, valset = items(24, rng), items(8, rng)
     backend = ImplantBackend("Qwen/Qwen3-0.6B", device=DEVICE, dtype="float32", temperature=0.0, max_tokens=256, batch_size=8)
-    writer, engine = fake_writer(INSTRUCTION)
+    writer, _engine = fake_writer(INSTRUCTION)
     opt = ImplantOptimizer(exact, writer_lm=writer, student_model=backend, machines=["calc_s4"], max_passes=3, holdout=8,
                            run_dir=tmp_path / "run", gepa_kwargs={"max_metric_calls": 20, "reflection_minibatch_size": 3})
     compiled = opt.compile(dspy.ChainOfThought("question -> answer"), trainset=trainset, valset=valset)
@@ -55,10 +56,12 @@ def test_tiny_real_run_writes_report(tmp_path):
                                                                                        "gepa": {k: report["gepa"].get(k) for k in ("metric_calls_used", "best_holdout_score")}},
                      indent=1, default=str))
     assert report["splits"] == {"practice": 16, "holdout": 8, "valset": 8}
-    assert report["budget"]["passes_used"] <= 3 and [p["label"] for p in report["passes"]][:2] == ["baseline", "pool"]
+    assert report["budget"]["passes_used"] <= 3
+    assert [p["label"] for p in report["passes"]][:2] == ["baseline", "pool"]
     assert report["gepa"]["metric_calls_used"] <= 20 + 8  # GEPA may finish the evaluation it started
     assert set(report["final_check"]) >= {"original", "compiled", "paired", "chosen"}
-    assert report["manifest"]["host"] == "Qwen/Qwen3-0.6B" and report["manifest"]["adapter"] == "ChatAdapter"
+    assert report["manifest"]["host"] == "Qwen/Qwen3-0.6B"
+    assert report["manifest"]["adapter"] == "ChatAdapter"
     assert compiled.implant_report["run_dir"] == str((tmp_path / "run").resolve())
     pred = compiled(question="What is 514 × 902?")
     assert isinstance(pred.answer, str)

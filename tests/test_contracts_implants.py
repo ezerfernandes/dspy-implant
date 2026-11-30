@@ -13,6 +13,7 @@ from micromachines import SPECS, symbol_token_ids
 from dspy_implant import implants as implants_mod
 from dspy_implant.backend import ImplantBackend
 from dspy_implant.implants import ImplantSet, build_machine, check_head, default_cache_dir
+
 from test_backend import KW
 from tiny import WORDS, make_tiny_model
 
@@ -46,8 +47,8 @@ def out_token_ids(host) -> list[int]:
 def test_the_reader_flags_exactly_each_symbols_tokens(host, net):
     """Postcondition of linking: on every vocabulary row the reader's flags are exactly 0/1, and symbol s is on for
     precisely the tokens that stand for s."""
-    E = host.model.get_input_embeddings().weight.detach()
-    flags = net.symbols(E)
+    emb = host.model.get_input_embeddings().weight.detach()
+    flags = net.symbols(emb)
     assert set(flags.unique().tolist()) <= {0.0, 1.0}
     ids = symbol_token_ids(host.tokenizer, NAME)
     for i, sym in enumerate(SPECS[NAME]["syms"]):
@@ -83,7 +84,8 @@ def test_check_head_leaves_the_global_rng_alone(host, net):
     before = torch.get_rng_state()
     margins = check_head(host.model, net, out_token_ids(host))
     assert torch.equal(before, torch.get_rng_state())
-    assert set(margins) == set(SPECS[NAME]["out"]) and min(margins.values()) > 0
+    assert set(margins) == set(SPECS[NAME]["out"])
+    assert min(margins.values()) > 0
 
 
 def test_write_directions_are_cached_only_where_asked(host, tmp_path, monkeypatch):
@@ -95,10 +97,12 @@ def test_write_directions_are_cached_only_where_asked(host, tmp_path, monkeypatc
 
     cache = tmp_path / "cache"
     first = build_machine(host.model, host.tokenizer, NAME, host_key="tiny", cache_dir=cache)
-    assert len(list(cache.glob("out_dirs-*.pt"))) == 1 and not list(cache.glob("*.tmp*"))
+    assert len(list(cache.glob("out_dirs-*.pt"))) == 1
+    assert not list(cache.glob("*.tmp*"))
 
     def no_solving(*a, **k):
-        raise AssertionError("the cached write directions should have been used")
+        msg = "the cached write directions should have been used"
+        raise AssertionError(msg)
 
     monkeypatch.setattr("micromachines.make_out_dirs", no_solving)
     again = build_machine(host.model, host.tokenizer, NAME, host_key="tiny", cache_dir=cache)
@@ -122,7 +126,8 @@ def test_attached_implants_need_token_ids(host, net):
             host.model(inputs_embeds=host.model.get_input_embeddings()(ids))
     finally:
         attached.detach()
-    assert not host.model.model._forward_pre_hooks and not host.model.model.norm._forward_pre_hooks
+    assert not host.model.model._forward_pre_hooks
+    assert not host.model.model.norm._forward_pre_hooks
 
 
 def test_attached_implants_step_one_token_at_a_time(host, net):

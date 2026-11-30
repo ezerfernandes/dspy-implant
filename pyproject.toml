@@ -38,11 +38,48 @@ packages = ["src/dspy_implant"]
 [tool.ruff]
 line-length = 200
 target-version = "py312"
+# Throwaway spike scripts (docs/notes/spike-qwen3-chat.md); kept as they ran, not maintained.
+extend-exclude = ["docs/notes/spike"]
 
 [tool.ruff.lint]
-# Same rules as dspy-wsp: named rules, so every ruff version checks the same set.
-select = ["E4", "E7", "E9", "F"]
-ignore = ["E741"]
+# Every rule, minus the ones below. Each exception says why it does not fit this codebase.
+select = ["ALL"]
+ignore = [
+    "COM812",                       # conflicts with the ruff formatter (trailing commas)
+    "D203", "D213",                 # mutually exclusive with D211 / D212, which we follow
+    "CPY001",                       # no per-file copyright header in this repository
+    "RUF001", "RUF002", "RUF003",   # the arithmetic task and its prompts use ×, −, ÷ on purpose
+    "PLC0415",                      # torch, transformers and dspy are imported lazily so `import dspy_implant` stays light
+    "E741",                         # as dspy-wsp: short math names such as `l` are fine
+    "ANN401",                       # DSPy, Hugging Face and torch objects are dynamically typed: `Any` is the honest type
+    "TRY003",                       # ValueError/RuntimeError with a specific message is the convention; no exception hierarchy
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["dspy_implant"]
+known-local-folder = ["fakes", "tiny", "test_backend"]  # the tests' own helper modules, imported from the rootdir
+
+[tool.ruff.lint.pylint]
+max-args = 15                       # the public constructors mirror the epic's API (ImplantOptimizer.__init__: 15 with self)
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = [
+    "S101",                         # pytest is built on assert
+    "ANN", "D",                     # test names state the contract; fixtures and helpers need no annotations or docstrings
+    "PLR2004",                      # expected values are literals on purpose
+    "SLF001",                       # tests probe internal state
+    "INP001",                       # tests are not a package (pytest rootdir imports)
+    "ARG",                          # fixtures requested for their side effects; fakes match callback signatures
+    "S105", "S106",                 # `token=` is an implant's output token, not a password
+    "S311",                         # seeded test data, not cryptography
+    "S603",                         # slow tests run sys.executable with fixed arguments
+    "T201",                         # slow tests print a run summary (visible with pytest -s)
+]
+"examples/**" = [
+    "T201",                         # a command-line example prints its results
+    "INP001",                       # a script, not a package
+]
+"src/dspy_implant/arithmetic.py" = ["S311"]  # seeded synthetic questions, not cryptography
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

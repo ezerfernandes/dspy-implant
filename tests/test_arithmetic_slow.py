@@ -18,11 +18,16 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_smoke_runs_end_to_end_on_cpu(tmp_path):
     run = tmp_path / "run"
     proc = subprocess.run([sys.executable, str(ROOT / "examples" / "arithmetic.py"), "--smoke", "--device", DEVICE, "--writer-model", "scripted", "--run-dir", str(run)],
-                          capture_output=True, text=True, timeout=3600)
+                          capture_output=True, text=True, timeout=3600, check=False)
     print(proc.stdout[-2000:])
     assert proc.returncode == 0, proc.stderr[-4000:]
     summary = json.loads((run / "summary.json").read_text())
     print(json.dumps(summary, indent=1))
-    assert summary["mode"] == "smoke" and summary["device"] == DEVICE and summary["sizes"] == {"practice": 16, "holdout": 8, "valset": 8}
-    assert summary["passes_used"] <= 3 and (run / "report.json").exists() and (run / "final_check" / "summary.json").exists()
-    assert "paired gain" in proc.stdout and "95% CI" in proc.stdout
+    assert summary["mode"] == "smoke"
+    assert summary["device"] == DEVICE
+    assert summary["sizes"] == {"practice": 16, "holdout": 8, "valset": 8}
+    assert summary["passes_used"] <= 3
+    assert (run / "report.json").exists()
+    assert (run / "final_check" / "summary.json").exists()
+    assert "paired gain" in proc.stdout
+    assert "95% CI" in proc.stdout

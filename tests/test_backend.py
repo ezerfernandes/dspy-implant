@@ -9,9 +9,10 @@ from micromachines import SPECS, make_out_dirs
 
 from dspy_implant import ImplantBackend, ImplantCall, ImplantEngine, ImplantWrite
 from dspy_implant import implants as implants_mod
+
 from tiny import make_tiny_model
 
-KW = dict(device="cpu", dtype="float32", temperature=0.0, max_tokens=10, cache_dir=False)
+KW = {"device": "cpu", "dtype": "float32", "temperature": 0.0, "max_tokens": 10, "cache_dir": False}
 
 
 @pytest.fixture(scope="module")
@@ -75,7 +76,8 @@ def test_no_implants_matches_hfbackend(backend, plain):
     for prompt in ("a b c", "x z x", "d e f g h"):
         a, b = plain.generate(prompt), backend.generate(prompt)
         assert (a.completion, a.output_tokens, a.finish_reason) == (b.completion, b.output_tokens, b.finish_reason)
-        assert isinstance(b, ImplantCall) and b.writes == ()
+        assert isinstance(b, ImplantCall)
+        assert b.writes == ()
     # seeded sampling takes the same path too
     a = plain.generate("a b c", temperature=1.0, top_p=1.0, top_k=0, seed=7)
     b = backend.generate("a b c", temperature=1.0, top_p=1.0, top_k=0, seed=7)
@@ -110,15 +112,15 @@ def test_decoding_feeds_every_generated_token_to_the_implant(backend, stub):
     assert len(seen) == call.output_tokens - 1
     emb = backend.model.get_input_embeddings().weight
     ids = backend.tokenizer(call.completion, add_special_tokens=False)["input_ids"]
-    assert all(torch.equal(e[0], emb[t]) for e, t in zip(seen, ids))
+    assert all(torch.equal(e[0], emb[t]) for e, t in zip(seen, ids, strict=False))
 
 
 def test_silent_implant_leaves_teacher_forced_reads_bit_identical(backend, stub):
     quiet = ["a b c d e", "f g h i j k"]
     backend.set_implants([])
-    base, _ = backend.teacher_forced(quiet + ["a x b"], token_logprobs=True, topk=4)
+    base, _ = backend.teacher_forced([*quiet, "a x b"], token_logprobs=True, topk=4)
     backend.set_implants(["stub"])
-    with_stub, _ = backend.teacher_forced(quiet + ["a x b"], token_logprobs=True, topk=4)
+    with_stub, _ = backend.teacher_forced([*quiet, "a x b"], token_logprobs=True, topk=4)
     for key in ("token_logprobs", "topk_ids", "topk_logprobs"):
         np.testing.assert_array_equal(base[key][:2], with_stub[key][:2])
     # in the text with the trigger, the token after 'x' is now 'z'-favoured: its log-prob of 'b' changes, the rest does not
@@ -164,9 +166,12 @@ def test_set_implants_builds_each_machine_once_and_detaches(backend, monkeypatch
     monkeypatch.setattr("dspy_implant.backend.build_machine", fake_build)
     decoder = backend.model.model
     backend.set_implants(["stub"])
-    assert len(decoder._forward_pre_hooks) == 1 and len(decoder.norm._forward_pre_hooks) == 1
+    assert len(decoder._forward_pre_hooks) == 1
+    assert len(decoder.norm._forward_pre_hooks) == 1
     backend.set_implants([])
-    assert backend.implants == () and not decoder._forward_pre_hooks and not decoder.norm._forward_pre_hooks
+    assert backend.implants == ()
+    assert not decoder._forward_pre_hooks
+    assert not decoder.norm._forward_pre_hooks
     backend.set_implants(["stub"])
     assert built == ["stub"]
     assert backend.init_kwargs()["implants"] == ["stub"]
@@ -191,7 +196,8 @@ def test_host_is_frozen(backend):
 def test_defaults(tiny_dir):
     b = ImplantBackend(str(tiny_dir), **KW)
     assert b.chat_template_kwargs == {"enable_thinking": False}
-    assert b.zero_os is False and b.implants == ()
+    assert b.zero_os is False
+    assert b.implants == ()
     b = ImplantBackend(str(tiny_dir), chat_template_kwargs={"enable_thinking": True}, **KW)
     assert b.chat_template_kwargs == {"enable_thinking": True}
 
@@ -200,12 +206,16 @@ def test_lm_runs_on_the_backend_and_records_implant_calls(backend, monkeypatch):
     # the tiny tokenizer has no chat template: the prompt renders as 'user: a b\nassistant:', whose 'assistant:' is <unk>
     add_stub(backend, monkeypatch, trigger="<unk>")
     lm = backend.lm()
-    assert isinstance(lm.engine, ImplantEngine) and lm.engine.backend is backend
+    assert isinstance(lm.engine, ImplantEngine)
+    assert lm.engine.backend is backend
     backend.set_implants(["stub"])
     with backend.record_calls() as calls:
         out = lm("a b")
-    assert len(calls) == 1 and isinstance(calls[0], ImplantCall)
-    assert calls[0].prompt.endswith("assistant:") and calls[0].writes[0].offset == 0 and calls[0].writes[0].token == "z"
+    assert len(calls) == 1
+    assert isinstance(calls[0], ImplantCall)
+    assert calls[0].prompt.endswith("assistant:")
+    assert calls[0].writes[0].offset == 0
+    assert calls[0].writes[0].token == "z"
     assert out[0].split()[0] == "z"
 
 
@@ -229,7 +239,8 @@ def test_out_dirs_are_cached_on_disk(backend, tmp_path, monkeypatch):
     assert len(list(tmp_path.glob("out_dirs-*.pt"))) == 1
 
     def boom(*a, **k):
-        raise AssertionError("should have come from the cache")
+        msg = "should have come from the cache"
+        raise AssertionError(msg)
 
     monkeypatch.setattr("micromachines.make_out_dirs", boom)
     again = implants_mod.solve_out_dirs(backend.model, ids, host_key="k", cache_dir=tmp_path)
@@ -245,6 +256,8 @@ def test_recording_blocks_nest(backend):
         with backend.record_calls() as inner:
             backend.generate("a b c")
         backend.generate("d e")
-    assert len(inner) == 1 and len(outer) == 2 and empty == []
+    assert len(inner) == 1
+    assert len(outer) == 2
+    assert empty == []
     assert outer[0] is inner[0]
     backend.generate("f")  # no block open: nothing recorded, no error

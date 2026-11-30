@@ -12,6 +12,7 @@ from dspy.lm15 import Message, Response, TextPart, Usage, response_to_events
 
 from dspy_implant.arithmetic import SYMBOLS, make_examples, make_splits, metric, parse_integer, scripted_writer
 from dspy_implant.backend import ImplantCall, ImplantWrite
+
 from fakes import FakeBackend
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,11 +36,13 @@ def test_generator_is_seeded_and_correct():
     for ex in a:
         x, sym, y = QUESTION.search(ex.question).groups()
         op = OP_OF[sym]
-        assert op == ex.op and int(ex.answer) == APPLY[op](int(x), int(y))
+        assert op == ex.op
+        assert int(ex.answer) == APPLY[op](int(x), int(y))
         if op == "/":
             assert int(x) % int(y) == 0  # exact integer result
         else:
-            assert 3 <= len(x) <= 5 and 3 <= len(y) <= 5
+            assert 3 <= len(x) <= 5
+            assert 3 <= len(y) <= 5
         assert set(ex.inputs().keys()) == {"question"}
 
 
@@ -58,13 +61,14 @@ def test_configurable_digits_and_ops():
 
 def test_splits_are_disjoint():
     train, val = make_splits(300, 300, seed=0, digits=(1, 1), ops=("+",))  # a tiny space, so collisions are likely
-    assert len(train) == 300 and len(val) == 300
+    assert len(train) == 300
+    assert len(val) == 300
     assert not {ex.question for ex in train} & {ex.question for ex in val}
     assert len({ex.question for ex in val}) == 300
 
 
 # --- metric ---------------------------------------------------------------------------
-@pytest.mark.parametrize("answer, value", [("112326", 112326), ("112,326", 112326), ("112, 326", 112326), ("112 326", 112326),
+@pytest.mark.parametrize(("answer", "value"), [("112326", 112326), ("112,326", 112326), ("112, 326", 112326), ("112 326", 112326),
                                            ("582 × 193 = 112326.", 112326), (" -333 ", -333), ("112326.0", None), ("none", None),
                                            ("12\n345", 345), ("−333", -333), ("123 − 456 = −333", -333), ("123 − 456 = -333", -333)])
 def test_parse_integer(answer, value):
@@ -75,8 +79,11 @@ def test_metric_scores_and_names_the_gold_value():
     ex = dspy.Example(question="What is 582 × 193?", answer="112326").with_inputs("question")
     right = metric(ex, dspy.Prediction(answer="582 × 193 = 112,326"))
     wrong = metric(ex, dspy.Prediction(answer="112326.0"))
-    assert right.score == 1.0 and "112326" in right.feedback
-    assert wrong.score == 0.0 and "the correct answer is 112326" in wrong.feedback and "no integer" in wrong.feedback
+    assert right.score == 1.0
+    assert "112326" in right.feedback
+    assert wrong.score == 0.0
+    assert "the correct answer is 112326" in wrong.feedback
+    assert "no integer" in wrong.feedback
     assert metric(ex, dspy.Prediction(answer="1")).feedback.startswith("Wrong: the correct answer is 112326, but the answer field gave 1")
 
 
@@ -86,9 +93,15 @@ def test_cli_modes_and_device():
     smoke = mod.parse_args(["--smoke"])
     assert (smoke.n_train, smoke.holdout, smoke.n_val, smoke.max_passes, smoke.machines) == (24, 8, 8, 3, ["calc_s4"])
     full = mod.parse_args(["--device", "cuda"])
-    assert full.device == "cuda" and full.machines == "all" and full.holdout == 0.25 and full.max_passes == 30
+    assert full.device == "cuda"
+    assert full.machines == "all"
+    assert full.holdout == 0.25
+    assert full.max_passes == 30
     custom = mod.parse_args(["--smoke", "--machines", "calc_s4,expr_n", "--n-val", "40", "--digits", "2,3", "--holdout", "10"])
-    assert custom.machines == ["calc_s4", "expr_n"] and custom.n_val == 40 and custom.digits == (2, 3) and custom.holdout == 10
+    assert custom.machines == ["calc_s4", "expr_n"]
+    assert custom.n_val == 40
+    assert custom.digits == (2, 3)
+    assert custom.holdout == 10
 
 
 def test_backend_gets_the_device(monkeypatch):
@@ -96,7 +109,10 @@ def test_backend_gets_the_device(monkeypatch):
     seen = {}
     monkeypatch.setattr("dspy_implant.ImplantBackend", lambda model, **kw: seen.update(model=model, **kw) or "backend")
     assert mod.make_backend(mod.parse_args(["--device", "cuda", "--dtype", "bfloat16"])) == "backend"
-    assert seen["device"] == "cuda" and seen["dtype"] == "bfloat16" and seen["temperature"] == 0.0 and seen["batch_size"] == 8
+    assert seen["device"] == "cuda"
+    assert seen["dtype"] == "bfloat16"
+    assert seen["temperature"] == 0.0
+    assert seen["batch_size"] == 8
 
 
 def test_writer_selection(monkeypatch):
@@ -108,7 +124,8 @@ def test_writer_selection(monkeypatch):
     assert mod.make_writer("scripted")[1] == "scripted"
     monkeypatch.setenv("ANTHROPIC_API_KEY", "x")  # never called here: only the LM object is built
     lm, name = mod.make_writer(None)
-    assert name == "anthropic/claude-opus-5-5" and lm.model == "anthropic/claude-opus-5-5"
+    assert name == "anthropic/claude-opus-5-5"
+    assert lm.model == "anthropic/claude-opus-5-5"
 
 
 class ArithEngine:
@@ -145,9 +162,14 @@ def test_main_end_to_end_with_a_fake_student(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(mod, "make_backend", lambda args: backend)
     summary = mod.main(["--smoke", "--writer-model", "scripted", "--run-dir", str(tmp_path / "run")])
     out = capsys.readouterr().out
-    assert "paired gain +1.000" in out and "excludes 0" in out and "implants kept: ['calc_s4']" in out
-    assert summary["valset_original"] == 0.0 and summary["valset_compiled"] == 1.0 and summary["ci_excludes_zero"]
-    assert summary["sizes"] == {"practice": 16, "holdout": 8, "valset": 8} and summary["writer"] == "scripted"
+    assert "paired gain +1.000" in out
+    assert "excludes 0" in out
+    assert "implants kept: ['calc_s4']" in out
+    assert summary["valset_original"] == 0.0
+    assert summary["valset_compiled"] == 1.0
+    assert summary["ci_excludes_zero"]
+    assert summary["sizes"] == {"practice": 16, "holdout": 8, "valset": 8}
+    assert summary["writer"] == "scripted"
     assert json.loads((tmp_path / "run" / "summary.json").read_text()) == summary
     assert (tmp_path / "run" / "report.json").exists()
 
@@ -162,4 +184,5 @@ def test_scripted_writer_answers_gepa():
 def test_negative_answers_with_the_unicode_minus_score():
     ex = dspy.Example(question="What is 123 − 456?", answer="-333").with_inputs("question")
     assert metric(ex, dspy.Prediction(answer="123 − 456 = −333")).score == 1.0
-    assert metric(ex, dspy.Prediction(answer="-333")).score == 1.0 and metric(ex, dspy.Prediction(answer="333")).score == 0.0
+    assert metric(ex, dspy.Prediction(answer="-333")).score == 1.0
+    assert metric(ex, dspy.Prediction(answer="333")).score == 0.0

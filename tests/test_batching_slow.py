@@ -30,7 +30,7 @@ def backend():
 def prompts(backend):
     chat = [backend.render_chat([{"role": "user", "content": q}], add_generation_prompt=True) for q in QUESTIONS]
     calc = [backend.render_chat([{"role": "user", "content": "Show your work."}], add_generation_prompt=True) + t for t in TRIGGERS]
-    mixed = [p for pair in zip(chat, calc + chat[len(calc):]) for p in pair][:16]  # interleave lengths and kinds
+    mixed = [p for pair in zip(chat, calc + chat[len(calc):], strict=True) for p in pair][:16]  # interleave lengths and kinds
     assert len(mixed) == 16
     return mixed
 
@@ -51,7 +51,7 @@ def test_batched_greedy_rows_match_batch_one(backend, prompts, implants):
 
 def test_concurrent_generate_calls_batch_and_match(backend, prompts):
     backend.set_implants(["calc_s3"])
-    expected = {p: key(c) for p, c in zip(prompts[:8], backend.generate_batch(prompts[:8]))}
+    expected = {p: key(c) for p, c in zip(prompts[:8], backend.generate_batch(prompts[:8]), strict=True)}
     got = {}
     threads = [threading.Thread(target=lambda p=p: got.__setitem__(p, key(backend.generate(p)))) for p in prompts[:8]]
     for t in threads:

@@ -7,6 +7,7 @@ import torch
 
 from dspy_implant import ImplantBackend
 from dspy_implant import veto as veto_mod
+
 from test_backend import KW, add_stub
 from tiny import WORDS, make_tiny_model
 
@@ -32,7 +33,8 @@ def test_solve_veto_makes_digits_lose_at_number_endings(backend):
     v, report = veto_mod.solve_veto(backend.model, backend.tokenizer, number_texts(), steps=300, batch=32)
     assert v.shape == (backend.model.config.hidden_size,)
     assert report["number_endings"] == 4 * 3 * 6  # six numbers per repetition: 12, 3, 456, 7, 89, 0
-    assert report["train"]["no_digit"] == 1.0 and report["held_out"]["no_digit"] >= 0.9
+    assert report["train"]["no_digit"] == 1.0
+    assert report["held_out"]["no_digit"] >= 0.9
     rng = torch.get_rng_state()
     veto_mod.solve_veto(backend.model, backend.tokenizer, number_texts(), steps=5, batch=8)
     assert torch.equal(rng, torch.get_rng_state())  # the fit never touches the global RNG
@@ -41,10 +43,13 @@ def test_solve_veto_makes_digits_lose_at_number_endings(backend):
 def test_veto_is_cached_per_host(backend, tmp_path, monkeypatch):
     v = veto_mod.load_or_solve_veto(backend.model, backend.tokenizer, host_key="h1", cache_dir=tmp_path, texts=number_texts(), log=lambda *a: None)
     saved = torch.load(veto_mod.veto_path(tmp_path, "h1"))
-    assert torch.equal(saved["v"], v) and saved["host"] == "h1" and "held_out" in saved["report"]
+    assert torch.equal(saved["v"], v)
+    assert saved["host"] == "h1"
+    assert "held_out" in saved["report"]
 
     def boom(*a, **k):
-        raise AssertionError("should have come from the cache")
+        msg = "should have come from the cache"
+        raise AssertionError(msg)
 
     monkeypatch.setattr(veto_mod, "solve_veto", boom)
     assert torch.equal(veto_mod.load_or_solve_veto(backend.model, backend.tokenizer, host_key="h1", cache_dir=tmp_path), v)
@@ -72,8 +77,10 @@ def test_auto_veto_solves_with_implants_detached_and_reattaches_them(backend, mo
     monkeypatch.setattr(veto_mod, "load_or_solve_veto", fake)
     v = backend._auto_veto()
     assert torch.equal(v, torch.ones(backend.model.config.hidden_size))
-    assert seen["hooks"] == 0 and seen["host"] == backend.host_key
-    assert backend.implants == ("stub",) and len(decoder._forward_pre_hooks) == 1
+    assert seen["hooks"] == 0
+    assert seen["host"] == backend.host_key
+    assert backend.implants == ("stub",)
+    assert len(decoder._forward_pre_hooks) == 1
     backend.set_implants([])
 
 
@@ -82,6 +89,9 @@ def test_veto_argument_forms(tiny_digits, tmp_path):
     path = tmp_path / "v.pt"
     torch.save({"v": torch.arange(4.0)}, path)
     b = ImplantBackend(str(tiny_digits), veto=str(path), **KW)
-    assert torch.equal(b._veto, torch.arange(4.0)) and not b._veto_auto and b.init_kwargs()["veto"] == str(path)
+    assert torch.equal(b._veto, torch.arange(4.0))
+    assert not b._veto_auto
+    assert b.init_kwargs()["veto"] == str(path)
     b = ImplantBackend(str(tiny_digits), veto=None, **KW)
-    assert b._veto is None and not b._veto_auto
+    assert b._veto is None
+    assert not b._veto_auto

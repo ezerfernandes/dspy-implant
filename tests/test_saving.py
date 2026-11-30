@@ -10,6 +10,7 @@ from dspy_wsp.backends.base import LOADED_BACKENDS
 from micromachines import SPECS, make_out_dirs
 
 from dspy_implant import ImplantBackend, ImplantProgram, load_compiled
+
 from test_backend import KW, StubMachine
 from tiny import make_tiny_model
 
@@ -52,13 +53,17 @@ def test_save_records_what_a_reload_needs(tiny_dir, tmp_path):
     backend.set_implants([])  # the program's own implants are saved, not whatever the backend has attached now
     compiled.save(tmp_path / "program.json")
     state = json.loads((tmp_path / "program.json").read_text())
-    assert state["implant"]["implants"] == ["stub"] and state["implant"]["adapter"] == "ChatAdapter"
-    assert state["implant"]["host"] == str(tiny_dir) and state["implant"]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert state["implant"]["implants"] == ["stub"]
+    assert state["implant"]["adapter"] == "ChatAdapter"
+    assert state["implant"]["host"] == str(tiny_dir)
+    assert state["implant"]["chat_template_kwargs"] == {"enable_thinking": False}
     assert state["implant"]["veto"] == "auto"
     assert state["predict"]["signature"]["instructions"] == INSTRUCTIONS
     saved = state["predict"]["lm"]["engine"]
-    assert saved["class"] == "dspy_implant.backend:ImplantEngine" and saved["state"]["backend"]["implants"] == ["stub"]
-    assert saved["state"]["backend"]["model"] == str(tiny_dir) and saved["state"]["backend"]["dtype"] == "float32"
+    assert saved["class"] == "dspy_implant.backend:ImplantEngine"
+    assert saved["state"]["backend"]["implants"] == ["stub"]
+    assert saved["state"]["backend"]["model"] == str(tiny_dir)
+    assert saved["state"]["backend"]["dtype"] == "float32"
     assert "dependency_versions" in state["metadata"]
 
 
@@ -68,11 +73,15 @@ def test_load_compiled_rebuilds_the_backend_and_its_implants(tiny_dir, tmp_path)
     want = backend.generate("a b x")
     LOADED_BACKENDS.clear()
     loaded = load_compiled(tmp_path / "program.json", dspy.ChainOfThought("question -> answer"))
-    assert isinstance(loaded, ImplantProgram) and loaded._backend is not backend
-    assert loaded._backend.implants == ("stub",) and loaded.implants == ("stub",) and isinstance(loaded._adapter, dspy.ChatAdapter)
+    assert isinstance(loaded, ImplantProgram)
+    assert loaded._backend is not backend
+    assert loaded._backend.implants == ("stub",)
+    assert loaded.implants == ("stub",)
+    assert isinstance(loaded._adapter, dspy.ChatAdapter)
     assert loaded.program.predict.signature.instructions == INSTRUCTIONS
     got = loaded._backend.generate("a b x")
-    assert (got.completion, got.writes) == (want.completion, want.writes) and got.fired
+    assert (got.completion, got.writes) == (want.completion, want.writes)
+    assert got.fired
 
 
 def test_a_plain_program_load_rebuilds_the_backend(tiny_dir, tmp_path):
@@ -82,7 +91,8 @@ def test_a_plain_program_load_rebuilds_the_backend(tiny_dir, tmp_path):
     program = dspy.ChainOfThought("question -> answer")
     program.load(tmp_path / "program.json", allow_unsafe_lm_state=True)
     backend = program.predict.lm.engine.backend
-    assert isinstance(backend, ImplantBackend) and backend.implants == ("stub",)
+    assert isinstance(backend, ImplantBackend)
+    assert backend.implants == ("stub",)
     assert program.predict.signature.instructions == INSTRUCTIONS
 
 
@@ -91,13 +101,14 @@ def test_backend_overrides_apply_before_the_build(tiny_dir, tmp_path):
     compiled.save(tmp_path / "program.json")
     LOADED_BACKENDS.clear()
     loaded = load_compiled(tmp_path / "program.json", dspy.ChainOfThought("question -> answer"), max_tokens=3, batch_size=4)
-    assert loaded._backend.max_tokens == 3 and loaded._backend.batch_size == 4
+    assert loaded._backend.max_tokens == 3
+    assert loaded._backend.batch_size == 4
 
 
 def test_loading_needs_allow_unsafe_lm_state(tiny_dir, tmp_path):
     compiled, _ = compiled_program(tiny_dir)
     compiled.save(tmp_path / "program.json")
-    with pytest.raises(Exception):
+    with pytest.raises(ValueError, match="allow_unsafe_lm_state=True"):
         load_compiled(tmp_path / "program.json", dspy.ChainOfThought("question -> answer"), allow_unsafe_lm_state=False)
 
 
@@ -115,8 +126,12 @@ def test_implant_program_load_rebinds_the_backend_and_restores_its_settings(tiny
     LOADED_BACKENDS.clear()
     fresh = ImplantProgram(dspy.ChainOfThought("question -> answer"), None)
     fresh.load(tmp_path / "program.json", allow_unsafe_lm_state=True)
-    assert isinstance(fresh._backend, ImplantBackend) and fresh._backend is not backend and fresh._backend.implants == ("stub",)
-    assert fresh.implants == ("stub",) and isinstance(fresh._adapter, dspy.JSONAdapter) and fresh.implant_manifest == {"machines": ["stub"]}
+    assert isinstance(fresh._backend, ImplantBackend)
+    assert fresh._backend is not backend
+    assert fresh._backend.implants == ("stub",)
+    assert fresh.implants == ("stub",)
+    assert isinstance(fresh._adapter, dspy.JSONAdapter)
+    assert fresh.implant_manifest == {"machines": ["stub"]}
     assert fresh.program.predict.signature.instructions == INSTRUCTIONS
 
 
