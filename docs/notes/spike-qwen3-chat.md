@@ -271,6 +271,34 @@ Findings:
    both of which broadcast onto the hidden state. Bead .4 still has to handle left padding, because the implant reads
    pad-token embeddings and its window and attention hop would see them.
 
+### Q4b. Batched decoding in `ImplantBackend` (bead .4)
+
+```bash
+uv run python docs/notes/spike/q4b_batched.py   # --n 16 --max_tokens 64 --batches 4,8,16; writes out/q4b.json; 582 s
+```
+
+The run uses 16 real ChainOfThought chat prompts (`What is A × B?`), greedy, `max_tokens=64`, with `calc_s3` attached.
+"sequential" calls `generate` 16 times with `batch_size=1`. "batched B" submits the 16 calls from B threads with
+`batch_size=B`, so the backend decodes them in left-padded batches of B. Tokens/s counts generated tokens over wall
+time, prefill included.
+
+| run | wall (s) | generated tokens | tokens/s | speedup | output identical to sequential |
+|---|---|---|---|---|---|
+| sequential | 274.2 | 814 | 3.0 | 1.00 | n/a |
+| batched 4 | 117.5 | 814 | 6.9 | 2.33 | yes |
+| batched 8 | 90.1 | 814 | 9.0 | 3.04 | yes |
+| batched 16 | 85.7 | 814 | 9.5 | 3.20 | yes |
+
+**Batching gives about 3x on this CPU, and the gain flattens past batch 8**, as in Q4. It is below Q4's fixed-length
+4.8x (16.5 vs 3.4 tokens/s), because rows here end at different lengths. A batch runs until its longest row finishes,
+while finished rows count no tokens. Left padding also adds prefill work.
+
+Bit identity: a raw Hugging Face check gave 16/16 identical greedy outputs against batch 1, at both batch 8 and batch
+16 (16 mixed chat prompts, 32 new tokens, fp32 with `MKL_CBWR=COMPATIBLE`). So left padding with an attention mask does
+not perturb the argmax on this host. The backend's slow tests check the same thing with implants attached
+(`tests/test_batching_slow.py`: 16 mixed prompts, with and without calculator triggers, rows equal to batch 1 in
+completion, token count and implant writes).
+
 **What this means for pass sizes:** one ChainOfThought call on these questions produces about 50-130 tokens, or 512
 when the answer loops (Q3). At batch 8 and 17 tokens/s, one evaluation of 50 examples takes roughly 5-25 minutes. A GEPA run that evaluates the
 student a few hundred times is therefore days of CPU time. On CPU, v0.1 can only run smoke-sized passes, with a few

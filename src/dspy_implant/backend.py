@@ -4,12 +4,20 @@ The host model is frozen. Implants are attached with forward pre-hooks (see `dsp
 dspy-wsp keeps working unchanged: `lm()` through a BackendEngine, `render_chat`, `record_calls`, `seed` and
 `teacher_forced` (teacher-forced reads see the implants' writes too). Each LM call is recorded as an `ImplantCall`,
 which lists the completion tokens the implants wrote.
+
+With `batch_size > 1`, greedy calls made concurrently from several threads (DSPy's Evaluate, GEPA, or a harness that
+submits a pass's items at once) are decoded together in left-padded batches, the way dspy-wsp's MLXBackend batches
+them. Each implant reads its own row's unpadded tokens. Sampled calls run one at a time, so a seed fixes an answer
+regardless of what else is running.
 """
 
 from __future__ import annotations
 
 import contextlib
+import queue
 import threading
+import time
+from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -63,12 +71,15 @@ class ImplantBackend(HFBackend):
         gain: write gain of every machine.
         cache_dir: where solved write directions are cached. None uses $DSPY_IMPLANT_CACHE or
             ~/.cache/dspy-implant; False disables the disk cache.
+        batch_size: how many concurrent greedy calls decode together (1 = one at a time, as HFBackend). Run this many
+            programs at once to fill the batches (`concurrency` is set to it).
+        batch_wait: seconds a batch waits for more calls before it starts.
         chat_template_kwargs: defaults to {"enable_thinking": False}.
         **kwargs: the other HFBackend arguments (device, dtype, max_tokens, temperature, ...).
     """
 
     def __init__(self, model: str, *, implants=(), veto=None, veto_machines=None, zero_os: bool = False, gain: float = DEFAULT_GAIN,
-                 cache_dir=None, chat_template_kwargs: dict | None = None, **kwargs):
+                 cache_dir=None, batch_size: int = 1, batch_wait: float = 0.05, chat_template_kwargs: dict | None = None, **kwargs):
         super().__init__(model, chat_template_kwargs={"enable_thinking": False} if chat_template_kwargs is None else chat_template_kwargs, **kwargs)
         from micromachines import VETO_MACHINES
 
@@ -85,8 +96,15 @@ class ImplantBackend(HFBackend):
         self._host_key: str | None = None
         self._machines: dict = {}
         self._implants: ImplantSet | None = None
+        self.batch_size = max(1, int(batch_size))
+        self.concurrency = self.batch_size
+        self.batch_wait = float(batch_wait)
+        self._queue: queue.Queue = queue.Queue()
+        self._worker: threading.Thread | None = None
+        self._worker_lock = threading.Lock()
         self._init_kwargs.update(veto=veto if isinstance(veto, str) else None, veto_machines=list(self.veto_machines), zero_os=zero_os, gain=gain,
-                                 cache_dir=cache_dir if cache_dir in (None, False) else str(cache_dir))
+                                 cache_dir=cache_dir if cache_dir in (None, False) else str(cache_dir), batch_size=self.batch_size,
+                                 batch_wait=self.batch_wait)
         self.set_implants(implants)
 
     # --- implants -------------------------------------------------------------------
@@ -146,42 +164,93 @@ class ImplantBackend(HFBackend):
         return self._lm
 
     def generate(self, prompt: str, *, max_tokens=None, temperature=None, top_p=None, top_k=None, seed=None, stop=()) -> ImplantCall:
-        # HFBackend.generate, plus the implants' record. The hooks drive the implants inside model.generate, so with no
-        # implants attached this is the same model.generate call with the same arguments.
         max_tokens = max_tokens or self.max_tokens
         temperature = self.temperature if temperature is None else temperature
-        enc = self.tokenizer(prompt, return_tensors="pt", add_special_tokens=False).to(self.device)
-        pad = self.tokenizer.pad_token_id if self.tokenizer.pad_token_id is not None else next(iter(self._eos), 0)
-        kw = dict(max_new_tokens=max_tokens, pad_token_id=pad, **self.generation_kwargs)
+        s = self._next_seed(seed)  # per thread, as HFBackend (greedy calls ignore it)
         if temperature and temperature > 0:
-            kw.update(do_sample=True, temperature=temperature, top_p=self.top_p if top_p is None else top_p, top_k=self.top_k if top_k is None else top_k)
+            sampling = dict(do_sample=True, temperature=temperature, top_p=self.top_p if top_p is None else top_p, top_k=self.top_k if top_k is None else top_k)
+            call = self._generate_rows([prompt], [max_tokens], [stop], sampling, seed=s)[0]
+        elif self.batch_size > 1:
+            call = self._submit(prompt, max_tokens, stop)
         else:
-            kw.update(do_sample=False, temperature=None, top_p=None, top_k=None)
-        s = self._next_seed(seed)
-        n_prompt = int(enc["input_ids"].shape[1])
-        with self._lock:
-            if s is not None:
-                torch.manual_seed(s)
-                if torch.cuda.is_available():
-                    torch.cuda.manual_seed_all(s)
-            recording = self._implants.recording(n_prompt) if self._implants is not None else contextlib.nullcontext([])
-            with torch.no_grad(), recording as fires:
-                out = self.model.generate(**enc, **kw)
-        new = out[0, n_prompt:].tolist()
-        while new and new[-1] == pad and pad not in self._eos:
-            new.pop()
-        ended = bool(new) and new[-1] in self._eos
-        finish = "length" if len(new) >= max_tokens and not ended else "stop"
-        text = self.tokenizer.decode(new, skip_special_tokens=True)
-        for st in stop or ():
-            i = text.find(st)
-            if i >= 0:
-                text, finish = text[:i], "stop"
-        writes = tuple(ImplantWrite(f.offset, f.machine, f.symbol, new[f.offset], self.tokenizer.decode([new[f.offset]]))
-                       for f in fires if f.row == 0 and f.offset < len(new))
-        call = ImplantCall(prompt=prompt, completion=text, finish_reason=finish, input_tokens=n_prompt, output_tokens=len(new), writes=writes)
+            call = self._generate_rows([prompt], [max_tokens], [stop], _GREEDY, seed=s)[0]
         self._record(call)
         return call
+
+    def generate_batch(self, prompts, *, max_tokens=None, stop=()) -> list[ImplantCall]:
+        """Greedy-decode `prompts` together in one left-padded batch (no recording; see `generate`)."""
+        n = len(prompts)
+        return self._generate_rows(list(prompts), [max_tokens or self.max_tokens] * n, [stop] * n, _GREEDY, seed=None)
+
+    def _generate_rows(self, prompts, max_tokens, stops, sampling: dict, seed) -> list[ImplantCall]:
+        # HFBackend.generate for one or more rows, plus the implants' record. The hooks drive the implants inside
+        # model.generate, so for one row with no implants this is HFBackend's model.generate call with the same arguments.
+        B = len(prompts)
+        if B == 1:
+            enc = self.tokenizer(prompts[0], return_tensors="pt", add_special_tokens=False)
+        else:
+            enc = self.tokenizer(prompts, return_tensors="pt", add_special_tokens=False, padding=True, padding_side="left")
+        enc = enc.to(self.device)
+        T = int(enc["input_ids"].shape[1])
+        lens = enc["attention_mask"].sum(1).tolist() if B > 1 else None
+        pad = self.tokenizer.pad_token_id if self.tokenizer.pad_token_id is not None else next(iter(self._eos), 0)
+        kw = dict(max_new_tokens=max(max_tokens), pad_token_id=pad, **self.generation_kwargs, **sampling)
+        with self._lock:
+            if seed is not None:
+                torch.manual_seed(seed)
+                if torch.cuda.is_available():
+                    torch.cuda.manual_seed_all(seed)
+            recording = self._implants.recording(T, lens) if self._implants is not None else contextlib.nullcontext([])
+            with torch.no_grad(), recording as fires:
+                out = self.model.generate(**enc, **kw)
+        calls = []
+        for b in range(B):
+            new = out[b, T:].tolist()
+            end = next((i + 1 for i, t in enumerate(new) if t in self._eos), len(new))  # a finished row is padded after its eos
+            new = new[: min(end, max_tokens[b])]
+            while new and new[-1] == pad and pad not in self._eos:
+                new.pop()
+            ended = bool(new) and new[-1] in self._eos
+            finish = "length" if len(new) >= max_tokens[b] and not ended else "stop"
+            text = self.tokenizer.decode(new, skip_special_tokens=True)
+            for st in stops[b] or ():
+                i = text.find(st)
+                if i >= 0:
+                    text, finish = text[:i], "stop"
+            writes = tuple(ImplantWrite(f.offset, f.machine, f.symbol, new[f.offset], self.tokenizer.decode([new[f.offset]]))
+                           for f in fires if f.row == b and f.offset < len(new))
+            n_prompt = lens[b] if lens is not None else T
+            calls.append(ImplantCall(prompt=prompts[b], completion=text, finish_reason=finish, input_tokens=n_prompt, output_tokens=len(new), writes=writes))
+        return calls
+
+    # --- batching -------------------------------------------------------------------
+    def _submit(self, prompt, max_tokens, stop) -> ImplantCall:
+        fut: Future = Future()
+        self._queue.put((prompt, max_tokens, tuple(stop or ()), fut))
+        with self._worker_lock:
+            if self._worker is None or not self._worker.is_alive():
+                self._worker = threading.Thread(target=self._serve, name="implant-batcher", daemon=True)
+                self._worker.start()
+        return fut.result()
+
+    def _serve(self) -> None:
+        """Collect up to `batch_size` queued greedy calls (waiting at most `batch_wait` for more), decode them together."""
+        while True:
+            jobs = [self._queue.get()]
+            deadline = time.monotonic() + self.batch_wait
+            while len(jobs) < self.batch_size:
+                try:
+                    jobs.append(self._queue.get(timeout=max(0.0, deadline - time.monotonic())))
+                except queue.Empty:
+                    break
+            try:
+                calls = self._generate_rows([j[0] for j in jobs], [j[1] for j in jobs], [j[2] for j in jobs], _GREEDY, seed=None)
+            except BaseException as e:  # noqa: BLE001 - every failure goes back to its callers
+                for j in jobs:
+                    j[3].set_exception(e)
+                continue
+            for j, call in zip(jobs, calls):
+                j[3].set_result(call)
 
     def teacher_forced(self, texts, **kwargs):
         with self._lock:
@@ -190,6 +259,9 @@ class ImplantBackend(HFBackend):
     def pooled_activations(self, pairs, **kwargs):
         with self._lock:
             return super().pooled_activations(pairs, **kwargs)
+
+
+_GREEDY = dict(do_sample=False, temperature=None, top_p=None, top_k=None)
 
 
 class ImplantEngine(BackendEngine):

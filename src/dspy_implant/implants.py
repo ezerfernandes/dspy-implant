@@ -140,6 +140,7 @@ class ImplantSet:
         self.pending = None
         self._log: list[Fire] | None = None
         self._prompt_len = 0
+        self._row_lens: list[int] | None = None
         self._hooks = [
             model.model.register_forward_pre_hook(self._drive, with_kwargs=True),
             model.model.norm.register_forward_pre_hook(self._add),
@@ -157,13 +158,14 @@ class ImplantSet:
         self.pending = None
 
     @contextlib.contextmanager
-    def recording(self, prompt_len: int):
-        """Collect the fires of one generation whose prompt has `prompt_len` tokens."""
-        self._log, self._prompt_len = [], prompt_len
+    def recording(self, prompt_len: int, row_lens: list[int] | None = None):
+        """Collect the fires of one generation whose (left-padded) prompts have `prompt_len` tokens. `row_lens` gives each
+        row's unpadded prompt length: each machine then reads every row's own tokens only, never its padding."""
+        self._log, self._prompt_len, self._row_lens = [], prompt_len, row_lens
         try:
             yield self._log
         finally:
-            self._log = None
+            self._log, self._row_lens = None, None
 
     @torch.no_grad()
     def _drive(self, module, args, kwargs):
@@ -180,9 +182,9 @@ class ImplantSet:
         writes, onehots = [], {}
         if start == 0:  # a prompt or a teacher-forced read: every machine reads the whole text
             for name, net in self.nets.items():
-                e = net.prime_sym(net.symbols(emb))  # as Micromachine.prime(emb, full=True)
-                writes.append((e @ net.out_dirs) * net.gain)
-                onehots[name] = e[:, -1]
+                w, e = self._prime(net, emb)
+                writes.append(w)
+                onehots[name] = e
         else:  # a decode step: every machine steps on the newest token
             if ids.shape[1] != 1:
                 raise NotImplementedError(f"implants step one token at a time; got {ids.shape[1]} new tokens after {start} cached ones")
@@ -193,6 +195,25 @@ class ImplantSet:
         self.pending = sum(writes[1:], writes[0]) if writes else None  # the same addition order as Attached
         if self._log is not None and writes:
             self._record(start + ids.shape[1] - self._prompt_len, writes, onehots)
+
+    def _prime(self, net, emb):
+        """Micromachine.prime(emb, full=True), returning the write and the last position's one-hot. With left-padded
+        rows, each row is read on its own unpadded tokens (as at batch size 1) and the per-row states are stacked."""
+        lens = self._row_lens
+        if lens is None:
+            e = net.prime_sym(net.symbols(emb))
+            return (e @ net.out_dirs) * net.gain, e[:, -1]
+        T = emb.shape[1]
+        writes, last, states = [], [], []
+        for b, n in enumerate(lens):
+            e = net.prime_sym(net.symbols(emb[b : b + 1, T - n :]))
+            w = emb.new_zeros(1, T, net.out_dirs.shape[1], dtype=torch.float32)
+            w[:, T - n :] = (e @ net.out_dirs) * net.gain
+            writes.append(w)
+            last.append(e[:, -1])
+            states.append(net.state)
+        net.state = tuple(torch.cat(parts, 0) for parts in zip(*states))
+        return torch.cat(writes, 0), torch.cat(last, 0)
 
     def _record(self, offset: int, writes, onehots) -> None:
         from micromachines import SPECS

@@ -42,6 +42,7 @@ class StubMachine(torch.nn.Module):
         return (emb.float() == self.trigger).all(-1, keepdim=True).float()
 
     def prime_sym(self, sym):
+        self.state = (sym[:, -1:].clone(),)  # Micromachine keeps a (B, ...) decode state; batched priming stacks it
         return sym
 
     def step(self, emb):
