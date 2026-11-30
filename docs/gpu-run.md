@@ -147,6 +147,11 @@ Then close the follow-up bead that tracks this run (`br show` the "Full arithmet
 
 - **`No writer LM`**: pass `--writer-model`, or export the provider key.
 - **CUDA out of memory**: lower `--batch-size`.
+- **`!handles_.at(i) INTERNAL ASSERT FAILED` in the CUDA allocator**: with `expandable_segments:True`, an 8 GiB WSL
+  GPU asserted mid-run and the harness scored the failed calls 0 (112 of 300 in one compiled arm); without it the
+  default allocator can grow to the 8 GiB ceiling and page (decoding dropped about 4x in one run). Run without
+  `expandable_segments`, release cached blocks when the pool grows (e.g. `torch.cuda.empty_cache()` between passes),
+  and check `report.json` → `final_check.*.failures.program_error` before trusting a result.
 - **The run crawls right after a cold veto fit**: on an 8 GiB GPU the in-process fit can leave the allocator holding
   ~8 GiB, and decoding then ran about 20x slower in our run (about 1 s per batched step, at 100% GPU utilization and
   low power draw). Let the fit finish, then rerun: the veto is cached and a fresh process decoded at full speed.

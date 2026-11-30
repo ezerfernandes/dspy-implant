@@ -180,9 +180,9 @@ their writes add, so at most one per family can be attached.
 unoptimized one on the hidden valset, and the paired gain's 95% CI excludes 0:
 
 ```
-valset (300 items): original 0.483 -> compiled 0.740
-paired gain +0.257, 95% CI [+0.199, +0.314] (excludes 0); improved 87, worsened 10
-implants kept: ['calc_s4']; writer: scripted
+valset (300 items): original 0.483 -> compiled 0.970
+paired gain +0.487, 95% CI [+0.430, +0.543] (excludes 0); improved 146, worsened 0
+implants kept: ['calc_s4']; writer: opencode-go/deepseek-v4.1-flash
 ```
 
 | | |
@@ -190,56 +190,81 @@ implants kept: ['calc_s4']; writer: scripted
 | date | 2026-11-30 |
 | machine | NVIDIA GeForce RTX 3080 Laptop GPU (8 GiB), driver 592.00 / CUDA 13.1, WSL2 Ubuntu 24.04, 16 CPU cores |
 | commit | `acf05b6` |
-| command | `uv run python examples/arithmetic.py --device cuda --batch-size 16 --machines calc_s4 --writer-model scripted --run-dir implant_runs/arith-full` |
+| command | `uv run python examples/arithmetic.py --device cuda --batch-size 8 --machines calc_s4 --writer-model opencode-go/deepseek-v4.1-flash --run-dir implant_runs/arith-full-writer4` |
 | student | Qwen/Qwen3-0.6B, fp32, greedy, `max_tokens=512` |
-| writer | `scripted` (offline; one fixed instruction, no API calls) |
+| writer | DeepSeek V4.1 Flash through OpenCode Go (an OpenAI-compatible gateway; a ~120-line local dspy engine, not a DSPy provider) |
 | sizes | 150 practice / 50 holdout / 300 hidden valset |
-| pool / kept | `calc_s4` / `calc_s4` (holdout 0.70 with it, 0.34 without it: contribution +0.36) |
-| GEPA | `max_metric_calls=800`; 803 used, 10 candidates, best holdout 0.70 |
+| pool / kept | `calc_s4` / `calc_s4` (holdout 0.96 with it, 0.34 without it: contribution +0.68) |
+| GEPA | `max_metric_calls=800`; 821 used, 13 candidates, best holdout 0.96 |
 | passes | 5 (baseline, pool, ablation, prompt-only arm, implants-only arm) |
 | CUDA tests | `DSPY_IMPLANT_TEST_DEVICE=cuda uv run pytest -q --run-slow tests/`: 186 passed, 6m44s, including `test_batching_slow` (batched greedy rows token-identical to one-at-a-time) |
-| wall time | 67 min (16:38–17:45 UTC) with the model and implant caches warm; the run folder is `implant_runs/arith-full` |
+| wall time | 67 min (21:33–22:40 UTC); the writer made 17 calls, 19.6k input / 33.4k output tokens, $0.02 of list-price usage |
+| run folder | `implant_runs/arith-full-writer4` |
 
-The instruction the compiled program runs, from `report.json` → `instructions.predict`:
+The instruction the compiled program runs, from `report.json` → `instructions.predict` (candidate 12 of 13, 1,998
+characters):
 
-> Solve the arithmetic question. In the reasoning, write exactly one sentence of the form 'We compute A op B =' with the
-> two numbers from the question and the operator written as + - * or /, and stop right after '=': a calculator writes
-> the exact result there. Then copy that result, digits only (with a leading minus sign if negative), into the answer.
+~~~text
+Solve the arithmetic `question` exactly by using the `calc_s4` calculator implant. Do not do the arithmetic yourself and do not answer from mental calculation. In your work field (`plan` if your output has it; otherwise `reasoning`), write a single calculator trigger expression of the form `a op b =`, using only calculator-supported operators: `+`, `-`, `*` (or `×`), and `/`. Always include the trailing `=`. Write the expression after a word and a space, a colon, or a newline so the arithmetic expression itself is not at the very start of the field. For example, write `We compute 28184920 / 4120 =` or `Compute 6357 * 707 =`; the implant will write the exact result after `=`. Stop the work field after the number the implant writes; do not add explanatory text after the result.
+
+Normalize natural-language and symbolic operators before writing the trigger:
+- `divided by`, `over`, or a Unicode division sign `÷` must be rewritten as `/`. Never use `÷` in the trigger; it does not fire. For example, for `28184920 ÷ 4120`, write `We compute 28184920 / 4120 =`, not `We compute 28184920 ÷ 4120 =`.
+- `times` must be rewritten as `*` (or supported `×`); do not use the word `times` in the trigger.
+- Any Unicode minus sign (`−`, `–`, `—`) must be rewritten as ASCII `-`.
+- Use `+` for plus/addition, `-` for minus/subtraction, `*` for multiplication, and `/` for division.
+
+After the implant fires, copy its exact result into the `answer` field. The `answer` field must contain only the integer (optionally with a leading minus sign if negative), with no expression, units, punctuation such as commas, decimal approximations, or extra text. For exact division, use the exact integer quotient the implant writes; never use decimal approximations, rounding, truncation, estimation, or mental arithmetic. Do not put the trigger expression in the `answer` field. If no calculator result appears, retry with supported symbols and a proper prefix; do not fall back to computing the answer yourself.
+~~~
 
 ### Ablations on the hidden valset
 
 | arm | score | paired gain vs original (95% CI) |
 |---|---|---|
 | original: default prompt, no implants | 0.483 | — |
-| compiled: optimized prompt + `calc_s4` | 0.740 | +0.257 [+0.199, +0.314] |
-| prompt only: optimized prompt, no implants | 0.400 | −0.083 [−0.120, −0.047] |
+| compiled: optimized prompt + `calc_s4` | 0.970 | +0.487 [+0.430, +0.543] |
+| prompt only: optimized prompt, no implants | 0.367 | −0.117 [−0.159, −0.075] |
 | implants only: default prompt + `calc_s4` | 0.540 | +0.057 [+0.030, +0.083] |
 
-Neither part is enough alone. The prompt by itself is *worse* than the original: it tells the student to stop after
-`=` and wait for a calculator that is not attached. The implant alone adds +0.06; together they add +0.26.
+Again only the pair works: the writer's instruction without the calculator is *worse* than doing nothing, and the
+calculator with the default prompt adds +0.06. The compiled program fired on 292 of 300 items (97.3%), cut 3
+completions at `max_tokens`, and recorded no program errors. By operator, original → compiled (n): `+` 0.944 → 1.000
+(72), `−` 0.847 → 1.000 (85), `×` 0.050 → 1.000 (80), `÷` 0.016 → 0.857 (63; the calculator fired on 55). Every `+`,
+`−` and `×` item is now correct. Division's nine misses are eight items where the trigger did not fire — the student
+opened the `answer` field with the expression, where the ChatAdapter header is not a start symbol — plus one where the
+student wrote `*` for a `/` question and the calculator multiplied.
 
-Where the calculator fired (230 of 300 items) accuracy was 0.843, against 0.478 for the original program on the same
-items. Of the 36 fired-but-wrong items, 27 carry the exact gold value with a spurious leading minus in the answer
-(`-5383940` for 5383940): the implant's writes are right and the student's copy step is wrong. Where no machine fired
-(70 items) accuracy fell from 0.50 to 0.40, for the same reason as the prompt-only arm. By operator, original →
-compiled (n): `+` 0.944 → 1.000 (72), `−` 0.847 → 0.871 (85), `×` 0.050 → 0.675 (80), `÷` 0.016 → 0.349 (63). The
-calculator fires on every `×` item but only 59% of `−` and 49% of `÷` (a division's dividend is 6–10 digits, outside
-its 3–5 digit operands), and where it fires `+` and `−` reach 1.000.
+### Scripted-writer control
+
+The same sizes, data, hardware and arms, with GEPA's reflection LM replaced by the offline `scripted` writer (one fixed
+instruction, no API calls):
+
+| | |
+|---|---|
+| valset (300 items) | 0.483 → 0.740 |
+| paired gain (95% CI) | +0.257 [+0.199, +0.314]; improved 87, worsened 10 |
+| fired share / holdout | 76.7% / 0.70 |
+
+The writer LM closes the last gap: it raises the fired share from 77% to 97% — chiefly by moving the trigger into the
+work field, normalizing `÷`/`×`/`−` to ASCII, and forbidding text after the number — and division from 0.349 to 0.857.
+Nine of that run's 1,200 final-check items (0.75%) were lost to the CUDA allocator bug below and scored 0; the headline
+is unaffected.
 
 ### Caveats
 
-- **Scripted writer, not a writer LM.** No API key was available on the machine, so GEPA's reflection LM was the
-  offline `scripted` writer, which proposes one fixed instruction. GEPA still spent its 800-call budget on it and
-  accepted it (holdout 0.42 → 0.70), but the instructions are not a strong model's optimization. The run in
-  `docs/gpu-run.md` §5 with a real writer LM is still pending (bead `dspy-implant-v01-library-implants-z3m.12`).
+- **Writer model.** DeepSeek V4.1 Flash through OpenCode Go, not `docs/gpu-run.md`'s default Claude Opus 5.5, because
+  that is the writer access this machine had. It is a real reflection LM: 17 calls, 19.6k input / 33.4k output tokens,
+  $0.02 of list-price usage (~$0.014 of the Go allowance).
 - **Calculator-only pool.** `--machines calc_s4` instead of the default `all`: arithmetic only reads the calculator
-  family, and on this 8 GiB card the 9-machine pool decoded about 6x slower (14 vs 89 tokens/s at batch 8) while its
-  `logic_nat` build peaked at 7.4 GiB. On this task the 8 other machines are silent anyway, and pruning drops silent
+  family, and on this 8 GiB card the 9-machine pool decodes about 6x slower (14 vs 89 tokens/s at batch 8) while its
+  `logic_nat` build peaks at 7.4 GiB. On this task the 8 other machines are silent anyway, and pruning drops silent
   machines without spending a pass.
-- **Batch 16, not 32.** Memory headroom on an 8 GiB laptop GPU: batch 32 already reserved 4.0 GiB with 174-token
-  prompts and 9-token completions, before the 512-token budget and four 300-item arms.
+- **Batch 8, not 32, and a CUDA allocator caveat.** An 8 GiB laptop GPU. With `expandable_segments:True`, PyTorch's
+  CUDA allocator asserted mid-run and an aborted attempt scored 112 of 300 compiled items 0; with the default
+  allocator the pool grew to the 8 GiB ceiling and decoding slowed about 4x, so this run used the default allocator and
+  released cached blocks whenever the pool passed 5.5 GiB. A failed call is recorded as a program error and scored 0,
+  so check `report.json` → `final_check.*.failures.program_error` before trusting a run.
 
-Preliminary CPU runs, with the scripted writer and tiny sets, before the GPU run:
+Preliminary CPU runs, with the scripted writer and tiny sets, before the GPU runs:
 
 | run | hidden valset | original → compiled | paired gain (95% CI) |
 |---|---|---|---|
