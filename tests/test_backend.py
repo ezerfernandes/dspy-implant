@@ -261,3 +261,13 @@ def test_recording_blocks_nest(backend):
     assert empty == []
     assert outer[0] is inner[0]
     backend.generate("f")  # no block open: nothing recorded, no error
+
+
+def test_the_host_defaults_to_float32(tiny_dir):
+    """HFBackend's "auto" would load Qwen3-0.6B in bfloat16; implants were verified in fp32, so that is the default."""
+    kw = {k: v for k, v in KW.items() if k != "dtype"}
+    b = ImplantBackend(str(tiny_dir), **kw)
+    assert next(b.model.parameters()).dtype == torch.float32
+    assert b.init_kwargs()["dtype"] == "float32"
+    b16 = ImplantBackend(str(tiny_dir), dtype="bfloat16", **kw)
+    assert next(b16.model.parameters()).dtype == torch.bfloat16

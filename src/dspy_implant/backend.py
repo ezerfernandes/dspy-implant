@@ -88,7 +88,9 @@ class ImplantBackend(HFBackend):
             programs at once to fill the batches (`concurrency` is set to it).
         batch_wait: seconds a batch waits for more calls before it starts.
         chat_template_kwargs: defaults to {"enable_thinking": False}.
-        **kwargs: the other HFBackend arguments (device, dtype, max_tokens, temperature, ...).
+        dtype: defaults to "float32", not HFBackend's "auto" (bfloat16 for Qwen3-0.6B): every implant and bit-identity
+            check was verified in fp32. "bfloat16" is faster on a GPU but unverified for implants.
+        **kwargs: the other HFBackend arguments (device, max_tokens, temperature, ...).
 
     """
 
@@ -97,6 +99,7 @@ class ImplantBackend(HFBackend):
                  cache_dir: str | Path | Literal[False] | None = None, batch_size: int = 1, batch_wait: float = 0.05,
                  chat_template_kwargs: dict | None = None, **kwargs: Any) -> None:
         """Load the host with HFBackend, freeze its weights and attach `implants` (the class docstring lists the arguments)."""
+        kwargs.setdefault("dtype", "float32")
         super().__init__(model, chat_template_kwargs={"enable_thinking": False} if chat_template_kwargs is None else chat_template_kwargs, **kwargs)
         from micromachines import VETO_MACHINES
 
