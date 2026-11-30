@@ -1,7 +1,51 @@
 [project]
 name = "dspy-implant"
 version = "0.1.0"
-description = "Add your description here"
+description = "DSPy optimizer that attaches weight-space micromachines to a frozen small student LM and optimizes the prompt to trigger them"
 readme = "README.md"
-requires-python = ">=3.14"
-dependencies = []
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    # dspy-wsp internals are not public API, so pin it exactly. It brings dspy>=3.5,<3.6 and gepa.
+    "dspy-wsp==0.2.0",
+    "micromachines @ git+https://github.com/ezerfernandes/weight-space-micromachines@ce65d7f59257acccac7f9f301e521f498809e89c",
+    # The environment the micromachines bit-identity claims were tested on.
+    "torch==2.8.*",
+    "transformers==4.56.*",
+    "numpy",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "ruff>=0.11",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.uv]
+# Linux only (CPU now, CUDA later). On macOS arm64, dspy-wsp pulls mlx-lm, which needs
+# transformers>=5.7 and conflicts with the transformers==4.56.* pin above.
+environments = ["sys_platform == 'linux'"]
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dspy_implant"]
+
+[tool.ruff]
+line-length = 200
+target-version = "py312"
+
+[tool.ruff.lint]
+# Same rules as dspy-wsp: named rules, so every ruff version checks the same set.
+select = ["E4", "E7", "E9", "F"]
+ignore = ["E741"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "slow: downloads or runs Qwen3-0.6B; skipped unless --run-slow is given",
+]

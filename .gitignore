@@ -224,3 +224,7 @@ __marimo__/
 
 # bv (beads viewer) local config and caches
 .bv/
+
+# Model weights and checkpoints (never commit)
+*.safetensors
+*.pt

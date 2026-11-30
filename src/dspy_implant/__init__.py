@@ -1,0 +1,30 @@
+"""Weight-space micromachines as a DSPy optimizer.
+
+`ImplantOptimizer` attaches compiled ReLU side networks ("implants") from
+weight-space-micromachines to a frozen small student LM, and optimizes the
+program's prompt so the student writes the triggers those implants read. The
+student's weights are never edited.
+
+Imports are lazy, in the style of dspy-wsp, so `import dspy_implant` does not
+load DSPy, torch or transformers.
+"""
+
+# Public name -> module that defines it. Each bead adds its exports here.
+_EXPORTS: dict[str, str] = {}
+
+__all__ = sorted(_EXPORTS)
+
+
+def __getattr__(name):
+    if name == "__version__":
+        from importlib.metadata import PackageNotFoundError, version
+
+        try:
+            return version("dspy-implant")
+        except PackageNotFoundError:  # a source tree that was never installed
+            return "0+unknown"
+    if name in _EXPORTS:
+        import importlib
+
+        return getattr(importlib.import_module(_EXPORTS[name]), name)
+    raise AttributeError(f"module 'dspy_implant' has no attribute {name!r}")
