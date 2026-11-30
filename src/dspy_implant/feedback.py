@@ -38,11 +38,22 @@ class RecordImplants(dspy.Module):
         self._backend = backend
 
     def __deepcopy__(self, memo):
-        # GEPA and copy_program deep-copy programs; share the backend (and its model) instead of copying it
+        # GEPA (build_program) and copy_program deep-copy programs. Share the backend and the predictors' LMs (which hold
+        # the backend and its model) instead of copying them, as dspy_wsp.forward.copy_program does.
         new = self.__class__.__new__(self.__class__)
         memo[id(self)] = new
-        for k, v in self.__dict__.items():
-            setattr(new, k, v if k == "_backend" else copy.deepcopy(v, memo))
+        preds = [p for _, p in self.named_predictors()]
+        lms = [p.lm for p in preds]
+        for p in preds:
+            p.lm = None
+        try:
+            for k, v in self.__dict__.items():
+                setattr(new, k, v if k in ("_backend", "detailed_results") else copy.deepcopy(v, memo))
+        finally:
+            for p, lm in zip(preds, lms):
+                p.lm = lm
+        for (_, p), lm in zip(new.named_predictors(), lms):
+            p.lm = lm
         return new
 
     def forward(self, **kwargs):

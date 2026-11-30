@@ -25,6 +25,8 @@ _EXPORTS: dict[str, str] = {
     "BudgetExhausted": "dspy_implant.harness",
     "ImplantFeedback": "dspy_implant.feedback",
     "RecordImplants": "dspy_implant.feedback",
+    "ImplantOptimizer": "dspy_implant.optimizer",
+    "ImplantProgram": "dspy_implant.optimizer",
 }
 
 __all__ = sorted(_EXPORTS)

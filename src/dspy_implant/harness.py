@@ -203,26 +203,47 @@ class Harness:
         return s
 
     # --- final check on the hidden valset -------------------------------------------
-    def final_check(self, original, compiled, *, fallback_if_worse: bool = False, samples: int | None = None) -> dict:
-        """Paired check of `compiled` against `original` on valset, each a (program, implants) pair. Not counted
-        against the budget. With fallback_if_worse, a negative gain chooses the original."""
+    def final_check(self, original, compiled, *, fallback_if_worse: bool = False, samples: int | None = None, arms: dict | None = None) -> dict:
+        """Paired check of `compiled` against `original` on valset, each a (program, implants) pair; not counted against
+        the budget. With fallback_if_worse, a negative gain chooses the original. `arms` ({name: (program, implants)})
+        adds more configurations, each compared with the original; each arm costs one pass and is skipped, with a note,
+        when no pass is left."""
         if not self.valset:
             raise ValueError("final_check needs a valset")
         items = list(self.valset.items())
         n, self.samples = self.samples, samples or self.samples
+        results, skipped = {}, []
         try:
-            results = {}
             for which, (program, implants) in (("original", original), ("compiled", compiled)):
-                rows = self._run(program, tuple(implants), items, which=which)
-                self._write_rows(self.run_dir / "final_check" / f"{which}.jsonl", rows)
-                results[which] = rows
+                results[which] = self._run(program, tuple(implants), items, which=which)
+                self._write_rows(self.run_dir / "final_check" / f"{which}.jsonl", results[which])
+            for which, (program, implants) in (arms or {}).items():
+                if self.budget.passes_left <= 0:
+                    skipped.append(which)
+                    continue
+                self.budget.passes_used += 1
+                results[which] = self._run(program, tuple(implants), items, which=which)
+                self._write_rows(self.run_dir / "final_check" / f"{which}.jsonl", results[which])
+                self.passes.append({"k": self.budget.passes_used, "label": f"arm:{which}", "split": "valset", "implants": list(implants),
+                                    "items": len(items), "summary": self.summarize(results[which])})
         finally:
             self.samples = n
-        p = stats.paired(ForwardTool._scores(results["original"]), ForwardTool._scores(results["compiled"]))
-        p["ci95"] = [p["gain"] - Z95 * p["se"], p["gain"] + Z95 * p["se"]]
+        base = ForwardTool._scores(results["original"])
+
+        def vs_original(rows):
+            p = stats.paired(base, ForwardTool._scores(rows))
+            p["ci95"] = [p["gain"] - Z95 * p["se"], p["gain"] + Z95 * p["se"]]
+            return p
+
+        p = vs_original(results["compiled"])
         fallback = bool(fallback_if_worse and p["gain"] < 0)
         check = {"original": self.summarize(results["original"]), "compiled": self.summarize(results["compiled"]), "paired": p,
                  "chosen": "original" if fallback else "compiled", "fallback": fallback}
+        if arms:
+            check["arms"] = {w: {"summary": self.summarize(results[w]), "paired": vs_original(results[w])} for w in arms if w in results}
+            if skipped:
+                check["arms_skipped"] = {w: "no pass left" for w in skipped}
+            self._write_state()
         if fallback:
             logger.warning("the compiled program lowered the valset score by %.4f; returning the original program", -p["gain"])
         (self.run_dir / "final_check" / "summary.json").write_text(json.dumps(check, indent=1, default=str))

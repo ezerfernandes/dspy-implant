@@ -1,0 +1,249 @@
+"""ImplantOptimizer: attach library micromachines to a frozen student and optimize the prompt so it writes their triggers.
+
+Algorithm (v0.1; the reasons are in the v0.1 epic):
+1. Baseline: score the original program on the holdout with no implants.
+2. Attach the candidate pool, one machine per family (registry). A silent implant adds exactly zero, so it costs nothing.
+3. GEPA optimizes the program's instructions with the pool attached: practice set as GEPA's trainset, holdout as its
+   valset, the implant-aware feedback metric, the writer LM as the reflection LM.
+4. Prune by leave-one-out on the holdout with the optimized prompt: drop each implant whose removal does not lower the
+   score, keep at most `max_implants` ranked by contribution. An implant that never fired on the holdout is dropped
+   without a pass: removing a silent implant cannot change any output.
+5. Final check on the hidden valset: paired original (original prompt, no implants) vs compiled, same seeds. If passes
+   are left, also a prompt-only arm (optimized prompt, no implants) and an implants-only arm (original prompt, kept
+   implants).
+
+Budget: `max_passes` counts the harness's scoring passes (step 1, the pool pass and the ablations of step 4, and the
+optional arms of step 5); the final check itself is free, as in WeightSpace. GEPA's metric calls are budgeted separately
+by GEPA itself: `gepa_kwargs` may set `auto`, `max_full_evals` or `max_metric_calls`; by default
+`max_metric_calls = 4 * (len(practice) + len(holdout))`, about four full passes over the data. The report records how
+many GEPA used.
+"""
+
+from __future__ import annotations
+
+import importlib.metadata
+import json
+import logging
+
+import dspy
+from dspy.teleprompt.teleprompt import Teleprompter
+from dspy_wsp.forward import copy_program
+
+from dspy_implant.feedback import ImplantFeedback, RecordImplants
+from dspy_implant.harness import BudgetExhausted, Harness
+from dspy_implant.registry import resolve_machines
+
+logger = logging.getLogger(__name__)
+
+GEPA_BUDGET_KEYS = ("auto", "max_full_evals", "max_metric_calls")
+
+
+class ImplantProgram(RecordImplants):
+    """A program running on an ImplantBackend: every call uses `adapter` (DSPy 3.5's own default is XMLAdapter; the
+    implants' triggers were worked out for ChatAdapter) and records the implants' writes on its prediction. With
+    `implants` set (a compiled program), the call first makes sure exactly those machines are attached; with None
+    (during optimization) it leaves the backend's attached set alone."""
+
+    def __init__(self, program, backend, *, adapter=None, implants=None):
+        super().__init__(program, backend)
+        self._adapter = adapter if adapter is not None else dspy.ChatAdapter()
+        self.implants = None if implants is None else tuple(implants)
+
+    def forward(self, **kwargs):
+        if self.implants is not None and tuple(self._backend.implants) != self.implants:
+            self._backend.set_implants(self.implants)
+        with dspy.context(adapter=self._adapter):
+            return super().forward(**kwargs)
+
+
+def _versions() -> dict:
+    out = {}
+    for pkg in ("dspy-implant", "dspy", "dspy-wsp", "gepa", "micromachines", "torch", "transformers"):
+        try:
+            out[pkg] = importlib.metadata.version(pkg)
+        except importlib.metadata.PackageNotFoundError:
+            out[pkg] = None
+    try:  # micromachines is installed from git; record the commit
+        direct = importlib.metadata.distribution("micromachines").read_text("direct_url.json")
+        if direct:
+            out["micromachines_commit"] = json.loads(direct).get("vcs_info", {}).get("commit_id")
+    except Exception:  # noqa: BLE001 - best effort
+        pass
+    return out
+
+
+def _instructions(program) -> dict:
+    return {name: p.signature.instructions for name, p in program.named_predictors()}
+
+
+class ImplantOptimizer(Teleprompter):
+    """Attach weight-space micromachines to a frozen student LM and optimize the prompt to trigger them.
+
+    Args:
+        metric: metric(example, prediction[, trace]) -> number | bool | dspy.Prediction(score=, feedback=).
+        writer_lm: the reflection LM for GEPA (a strong LM).
+        student_model: a Hugging Face model id, or an ImplantBackend. An id gets ImplantBackend(id, temperature=0.0,
+            batch_size=8, **backend_kwargs): greedy decoding, batched passes.
+        machines: "all" (every family's default) or a list of machine names (at most one per family).
+        max_implants: how many implants the compiled program may keep.
+        max_passes: the harness's scoring-pass budget (see the module docstring).
+        holdout, holdout_key: the share or count of trainset items held out for GEPA's valset and for pruning.
+        run_dir, seed: the run folder (default implant_runs/<timestamp>) and the base seed.
+        fallback_if_worse: return the original program if the final check shows a loss.
+        gepa_kwargs: extra dspy.GEPA arguments (e.g. max_metric_calls, reflection_minibatch_size).
+        freeze_host: must be True in v0.1 (RL on the host arrives in v0.3).
+        adapter: the DSPy adapter the student runs with (default dspy.ChatAdapter()).
+        backend_kwargs: extra ImplantBackend arguments when student_model is an id.
+    """
+
+    def __init__(self, metric, *, writer_lm=None, student_model="Qwen/Qwen3-0.6B", machines="all", max_implants: int = 5, max_passes: int = 30,
+                 holdout: int | float = 0.25, holdout_key=None, run_dir=None, seed: int = 0, fallback_if_worse: bool = False, gepa_kwargs=None,
+                 freeze_host: bool = True, adapter=None, backend_kwargs=None):
+        super().__init__()
+        if not freeze_host:
+            raise NotImplementedError("freeze_host=False (RL on the host to strengthen its wiring to the implants) is planned for v0.3")
+        if not holdout:
+            raise ValueError("ImplantOptimizer needs a holdout: GEPA selects prompts and pruning scores implants on it")
+        self.metric = metric
+        self.writer_lm = writer_lm
+        self.student_model = student_model
+        self.pool = resolve_machines(machines)
+        self.max_implants = max_implants
+        self.max_passes = max_passes
+        self.holdout = holdout
+        self.holdout_key = holdout_key
+        self.run_dir = run_dir
+        self.seed = seed
+        self.fallback_if_worse = fallback_if_worse
+        self.gepa_kwargs = dict(gepa_kwargs or {})
+        self.adapter = adapter if adapter is not None else dspy.ChatAdapter()
+        self.backend_kwargs = dict(backend_kwargs or {})
+        self._backend = None
+
+    @property
+    def backend(self):
+        if self._backend is None:
+            if hasattr(self.student_model, "set_implants"):
+                self._backend = self.student_model
+            else:
+                from dspy_implant.backend import ImplantBackend
+
+                self._backend = ImplantBackend(self.student_model, **{"temperature": 0.0, "batch_size": 8, **self.backend_kwargs})
+        return self._backend
+
+    def compile(self, student, *, trainset, teacher=None, valset=None, **kwargs):
+        if teacher is not None:
+            logger.warning("ImplantOptimizer ignores `teacher`")
+        if self.writer_lm is None and "instruction_proposer" not in self.gepa_kwargs:
+            raise ValueError("ImplantOptimizer needs writer_lm: GEPA uses it as the reflection LM")
+        backend = self.backend
+        h = Harness(backend, self.metric, trainset, valset=valset, holdout=self.holdout, holdout_key=self.holdout_key, max_passes=self.max_passes,
+                    run_dir=self.run_dir, seed=self.seed, adapter=self.adapter)
+        original = ImplantProgram(copy_program(student, backend.lm()), backend, adapter=self.adapter)
+        report: dict = {"pool": list(self.pool), "max_implants": self.max_implants}
+
+        # 1. baseline on the holdout, no implants
+        baseline = h.score_pass(original, (), split="holdout", label="baseline")
+        report["baseline"] = {"holdout_score": baseline.score, "pass": baseline.k}
+
+        # 2. attach the pool; 3. GEPA on the instructions with the pool attached
+        backend.set_implants(self.pool)
+        optimized, report["gepa"] = self._gepa(original, h, backend)
+
+        # 4. prune by leave-one-out on the holdout with the optimized prompt
+        kept, report["pruning"] = self._prune(optimized, h)
+
+        # 5. final check on the hidden valset
+        compiled = ImplantProgram(optimized.program, backend, adapter=self.adapter, implants=kept)
+        if h.valset:
+            arms = {}
+            if h.budget.passes_left >= 2:  # optional arms, one pass each
+                arms = {"prompt_only": (optimized, ()), "implants_only": (original, kept)}
+            check = h.final_check((original, ()), (compiled, kept), fallback_if_worse=self.fallback_if_worse, arms=arms)
+            report["final_check"] = check
+            if check["fallback"]:
+                compiled = ImplantProgram(original.program, backend, adapter=self.adapter, implants=())
+                kept = ()
+        else:
+            logger.warning("no valset: the compiled program is returned without the paired final check")
+        backend.set_implants(kept)
+        compiled.implants = tuple(kept)
+
+        manifest = self._manifest(backend, kept)
+        report["implants"] = list(kept)
+        report["instructions"] = _instructions(compiled.program)
+        report["manifest"] = manifest
+        full = h.write_report(report)
+        compiled.implant_report = full
+        compiled.implant_manifest = manifest
+        compiled._compiled = True
+        return compiled
+
+    # --- step 3 -----------------------------------------------------------------------
+    def _gepa(self, program, h: Harness, backend):
+        kwargs = dict(self.gepa_kwargs)
+        if not any(kwargs.get(k) is not None for k in GEPA_BUDGET_KEYS):
+            kwargs["max_metric_calls"] = 4 * (len(h.practice) + len(h.holdout))
+        kwargs.setdefault("num_threads", max(1, int(getattr(backend, "concurrency", 1) or 1)))
+        kwargs.setdefault("log_dir", str(h.run_dir / "gepa"))
+        kwargs.setdefault("seed", self.seed)
+        kwargs.setdefault("track_stats", True)
+        feedback = ImplantFeedback(self.metric, attached=lambda: backend.implants)
+        gepa = dspy.GEPA(metric=feedback, reflection_lm=self.writer_lm, **kwargs)
+        before = _instructions(program.program)
+        optimized = gepa.compile(program, trainset=list(h.practice.values()), valset=list(h.holdout.values()))
+        info = {"budget": {k: kwargs.get(k) for k in GEPA_BUDGET_KEYS if kwargs.get(k) is not None}, "instructions_before": before,
+                "instructions_after": _instructions(optimized.program)}
+        details = getattr(optimized, "detailed_results", None)
+        if details is not None:
+            info["metric_calls_used"] = getattr(details, "total_metric_calls", None)
+            info["candidates"] = len(getattr(details, "candidates", []) or [])
+            scores = getattr(details, "val_aggregate_scores", None)
+            info["best_holdout_score"] = max(scores) if scores else None
+        logger.info("GEPA: %s", info)
+        return optimized, info
+
+    # --- step 4 -----------------------------------------------------------------------
+    def _prune(self, optimized, h: Harness):
+        pool = tuple(self.pool)
+        info: dict = {"contributions": {}, "dropped": {}}
+        try:
+            full = h.score_pass(optimized, pool, split="holdout", label="pool")
+        except BudgetExhausted:
+            info["note"] = "no pass left to score the pool: no implant kept"
+            h.write_selection({"implants": [], **info})
+            return (), info
+        info["pool_holdout_score"] = full.score
+        fired = {w["machine"] for r in full.rows for c in r["calls"] for w in c.get("writes", ())}
+        for m in pool:
+            if m not in fired:
+                info["dropped"][m] = "never fired on the holdout (a silent implant cannot change any output)"
+        for m in [m for m in pool if m in fired]:
+            try:
+                without = h.score_pass(optimized, tuple(x for x in pool if x != m), split="holdout", label=f"without:{m}")
+            except BudgetExhausted:
+                info["contributions"][m] = None
+                info["note"] = "the pass budget ran out during the ablation; implants not ablated are kept"
+                continue
+            info["contributions"][m] = full.score - without.score
+            if info["contributions"][m] <= 0:
+                info["dropped"][m] = f"removing it did not lower the holdout score ({without.score:.4f} vs {full.score:.4f})"
+        ranked = sorted((m for m in pool if m in fired and m not in info["dropped"]), key=lambda m: -(info["contributions"][m] or 0.0))
+        kept = tuple(ranked[: self.max_implants])
+        for m in ranked[self.max_implants:]:
+            info["dropped"][m] = f"beyond max_implants={self.max_implants}"
+        h.write_selection({"implants": list(kept), **info})
+        return kept, info
+
+    # --- manifest ---------------------------------------------------------------------
+    def _manifest(self, backend, kept) -> dict:
+        return {
+            "machines": list(kept),
+            "pool": list(self.pool),
+            "host": getattr(backend, "model_id", None),
+            "revision": getattr(backend, "revision", None),
+            "host_key": getattr(backend, "_host_key", None),
+            "veto": {"machines": list(getattr(backend, "veto_machines", ())), "zero_os": getattr(backend, "zero_os", None)},
+            "adapter": type(self.adapter).__name__,
+            "versions": _versions(),
+        }
