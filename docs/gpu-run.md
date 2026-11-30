@@ -147,6 +147,9 @@ Then close the follow-up bead that tracks this run (`br show` the "Full arithmet
 
 - **`No writer LM`**: pass `--writer-model`, or export the provider key.
 - **CUDA out of memory**: lower `--batch-size`.
+- **The run crawls right after a cold veto fit**: on an 8 GiB GPU the in-process fit can leave the allocator holding
+  ~8 GiB, and decoding then ran about 20x slower in our run (about 1 s per batched step, at 100% GPU utilization and
+  low power draw). Let the fit finish, then rerun: the veto is cached and a fresh process decoded at full speed.
 - **The veto fit fails to download GSM8K**: copy `~/.cache/dspy-implant` from the dev box (step 1), or allow access to
   raw.githubusercontent.com.
 - **A cold cache is slow with `machines="all"`**: every machine solves its write directions once. Pass `--machines
