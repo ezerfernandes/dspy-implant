@@ -228,3 +228,6 @@ __marimo__/
 # Model weights and checkpoints (never commit)
 *.safetensors
 *.pt
+
+# Spike outputs: downloaded data, solved vectors, build caches, JSON results
+docs/notes/spike/out/
