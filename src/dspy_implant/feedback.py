@@ -1,0 +1,157 @@
+"""Implant-aware feedback for GEPA: how the reflection LM learns to make the student write implant triggers.
+
+`ImplantFeedback` wraps the user's metric into GEPA's feedback metric, (gold, pred, trace, pred_name, pred_trace) ->
+dspy.Prediction(score, feedback). The score is the user's, unchanged. The feedback keeps the user's own text and adds:
+
+* when implants fired: which machine, in which output field, after what text, and what it wrote;
+* when nothing fired: the trigger each attached machine reads (from the registry), so the reflection LM can rewrite the
+  instructions until the student writes it;
+* whether the final answer field copied the implant's result. A common failure: the calculator writes the right digits in
+  the reasoning and the answer field disagrees.
+
+The implants' write records come from ImplantBackend: wrap the program in `RecordImplants`, which attaches the LM calls
+(ImplantCall, with their writes) of each run to its prediction.
+"""
+
+from __future__ import annotations
+
+import copy
+import re
+from collections.abc import Callable, Sequence
+
+import dspy
+
+from dspy_implant.harness import score_with
+from dspy_implant.registry import describe, trigger_text
+
+_FIELD = re.compile(r"\[\[ ## (\w+) ## \]\]")
+_VALUE_SYMBOLS = set("0123456789") | {".", "-", "MN", "DOT"}  # output symbols that are part of a written value
+
+
+class RecordImplants(dspy.Module):
+    """Runs `program` and attaches the LM calls it made (with the implants' writes) to its prediction as
+    `prediction._implant_calls`. GEPA optimizes the wrapped program's predictors as usual."""
+
+    def __init__(self, program, backend):
+        super().__init__()
+        self.program = program
+        self._backend = backend
+
+    def __deepcopy__(self, memo):
+        # GEPA and copy_program deep-copy programs; share the backend (and its model) instead of copying it
+        new = self.__class__.__new__(self.__class__)
+        memo[id(self)] = new
+        for k, v in self.__dict__.items():
+            setattr(new, k, v if k == "_backend" else copy.deepcopy(v, memo))
+        return new
+
+    def forward(self, **kwargs):
+        with self._backend.record_calls() as calls:
+            pred = self.program(**kwargs)
+        if pred is not None:
+            pred._implant_calls = list(calls)
+        return pred
+
+
+def implant_calls(pred) -> list:
+    """The LM calls RecordImplants attached to a prediction ([] if none)."""
+    return list(getattr(pred, "_implant_calls", None) or [])
+
+
+def _spans(call) -> list[dict]:
+    """Group a call's writes into runs of consecutive offsets per machine: one run is one thing the machine wrote."""
+    runs: list[dict] = []
+    for w in sorted(call.writes, key=lambda w: (w.machine, w.offset)):
+        last = runs[-1] if runs else None
+        if last and last["machine"] == w.machine and w.offset == last["end"] + 1:
+            last["writes"].append(w)
+            last["end"] = w.offset
+        else:
+            runs.append({"machine": w.machine, "start": w.offset, "end": w.offset, "writes": [w]})
+    for r in runs:
+        r["text"] = "".join(w.token for w in r["writes"])
+        r["value"] = "".join(w.token for w in r["writes"] if w.symbol in _VALUE_SYMBOLS).strip()
+    return sorted(runs, key=lambda r: r["start"])
+
+
+def _locate(completion: str, text: str, cursor: int) -> tuple[int, str | None, str]:
+    """Where `text` sits in the completion (searching from `cursor`): its index, the output field, the text just before."""
+    i = completion.find(text, cursor) if text else -1
+    if i < 0:
+        return cursor, None, ""
+    fields = [m for m in _FIELD.finditer(completion, 0, i)]
+    field = fields[-1].group(1) if fields else None
+    before = completion[max(fields[-1].end() if fields else 0, i - 40) : i].strip()
+    return i + len(text), field, before
+
+
+_THOUSANDS = re.compile(r"(?<=\d)(?:, ?| )(?=\d{3}\b)")  # '112,326', '112, 326', '112 326' (never across a line break)
+_NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+def _copied(result: str, answer: str) -> bool:
+    """Whether the answer's last number is the implant's result. Whole numbers are compared, not substrings: a result
+    of 3 is not copied by an answer of 13, nor 112326 by 1112326."""
+    numbers = _NUMBER.findall(_THOUSANDS.sub("", answer or ""))
+    if not numbers:
+        return False
+    try:
+        return float(numbers[-1]) == float(_THOUSANDS.sub("", result))
+    except ValueError:  # a written value that is not a plain number
+        return numbers[-1] == result
+
+
+def implant_feedback(calls: Sequence, attached: Sequence[str], *, answer: str | None = None, answer_field: str = "answer") -> str:
+    """The implant part of the feedback for one prediction, from its LM calls (ImplantCall with writes)."""
+    fires = []
+    for call in calls:
+        cursor = 0
+        for run in _spans(call):
+            cursor, field, before = _locate(call.completion, run["text"], cursor)
+            fires.append({**run, "field": field, "before": before})
+    if not fires:
+        if not attached:
+            return ""
+        lines = ["No implant fired on this example, so the student did all the work itself. Attached implants and how to make each one fire:"]
+        lines += [f"- {name} ({describe(name)}): {trigger_text(name) or 'no trigger description'}" for name in attached]
+        return "\n".join(lines)
+    lines = []
+    for f in fires:
+        where = f" in the `{f['field']}` field" if f["field"] else ""
+        after = f" after `{f['before']}`" if f["before"] else ""
+        lines.append(f"Implant {f['machine']} fired{where}{after} and wrote `{f['text'].strip() or f['text']}`.")
+    results = [f["value"] for f in fires if f["value"]]
+    if answer is not None and results:
+        result = results[-1]
+        if _copied(result, answer):
+            lines.append(f"The `{answer_field}` field copied the implant's result ({result}).")
+        else:
+            lines.append(f"The implant's result was {result}, but the `{answer_field}` field says `{answer.strip()}`: "
+                         f"the answer should copy the implant's result exactly.")
+    return "\n".join(lines)
+
+
+class ImplantFeedback:
+    """GEPA feedback metric around the user's metric (see the module docstring).
+
+    Args:
+        metric: the user's metric, metric(example, pred[, trace]) -> number | bool | dspy.Prediction(score=, feedback=).
+        attached: the attached machine names, or a callable returning them (e.g. lambda: backend.implants, so the
+            feedback follows pruning).
+        answer_field: the output field that should carry the implant's result.
+    """
+
+    def __init__(self, metric: Callable, attached: Sequence[str] | Callable[[], Sequence[str]] = (), answer_field: str = "answer"):
+        self.metric = metric
+        self.attached = attached
+        self.answer_field = answer_field
+
+    def __call__(self, gold, pred, trace=None, pred_name=None, pred_trace=None) -> dspy.Prediction:
+        score, user_feedback = score_with(self.metric, gold, pred)
+        attached = tuple(self.attached() if callable(self.attached) else self.attached)
+        answer = pred.get(self.answer_field) if pred is not None and hasattr(pred, "get") else None
+        implant_text = implant_feedback(implant_calls(pred), attached, answer=None if answer is None else str(answer), answer_field=self.answer_field)
+        parts = [p for p in (user_feedback, implant_text) if p]
+        if not parts:
+            parts = [f"Score: {score}."]
+        return dspy.Prediction(score=score, feedback="\n\n".join(parts))

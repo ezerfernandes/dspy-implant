@@ -23,6 +23,8 @@ _EXPORTS: dict[str, str] = {
     "solve_veto": "dspy_implant.veto",
     "Harness": "dspy_implant.harness",
     "BudgetExhausted": "dspy_implant.harness",
+    "ImplantFeedback": "dspy_implant.feedback",
+    "RecordImplants": "dspy_implant.feedback",
 }
 
 __all__ = sorted(_EXPORTS)

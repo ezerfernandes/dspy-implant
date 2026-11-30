@@ -56,16 +56,19 @@ class FakeBackend:
         self.attached.append(self.implants)
 
     @contextlib.contextmanager
-    def record_calls(self):
-        self._local.calls = calls = []
+    def record_calls(self):  # nestable, as ImplantBackend's
+        calls = []
+        stack = getattr(self._local, "call_stack", None)
+        if stack is None:
+            stack = self._local.call_stack = []
+        stack.append(calls)
         try:
             yield calls
         finally:
-            self._local.calls = None
+            del stack[next(i for i in range(len(stack) - 1, -1, -1) if stack[i] is calls)]  # by identity: lists compare by value
 
     def _record(self, call) -> None:
-        calls = getattr(self._local, "calls", None)
-        if calls is not None:
+        for calls in getattr(self._local, "call_stack", None) or ():
             calls.append(call)
 
 

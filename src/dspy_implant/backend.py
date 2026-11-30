@@ -267,6 +267,25 @@ class ImplantBackend(HFBackend):
             for j, call in zip(jobs, calls):
                 j[3].set_result(call)
 
+    # --- call recording ---------------------------------------------------------------
+    @contextlib.contextmanager
+    def record_calls(self):
+        """Collect the LM calls this thread makes inside the block. Unlike WeightBackend's, blocks nest: an outer block
+        (the harness's pass) and an inner one (feedback.RecordImplants around a program) both see every call."""
+        calls: list = []
+        stack = getattr(self._local, "call_stack", None)
+        if stack is None:
+            stack = self._local.call_stack = []
+        stack.append(calls)
+        try:
+            yield calls
+        finally:
+            del stack[next(i for i in range(len(stack) - 1, -1, -1) if stack[i] is calls)]  # by identity: lists compare by value
+
+    def _record(self, call) -> None:
+        for calls in getattr(self._local, "call_stack", None) or ():
+            calls.append(call)
+
     def teacher_forced(self, texts, **kwargs):
         with self._lock:
             return super().teacher_forced(texts, **kwargs)

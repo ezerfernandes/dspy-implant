@@ -236,3 +236,15 @@ def test_out_dirs_are_cached_on_disk(backend, tmp_path, monkeypatch):
     assert torch.equal(first, again)
     with pytest.raises(AssertionError, match="cache"):
         implants_mod.solve_out_dirs(backend.model, ids, host_key="another host", cache_dir=tmp_path)
+
+
+def test_recording_blocks_nest(backend):
+    with backend.record_calls() as outer:
+        with backend.record_calls() as empty:
+            pass  # equal to the outer list while both are empty: must leave by identity
+        with backend.record_calls() as inner:
+            backend.generate("a b c")
+        backend.generate("d e")
+    assert len(inner) == 1 and len(outer) == 2 and empty == []
+    assert outer[0] is inner[0]
+    backend.generate("f")  # no block open: nothing recorded, no error
