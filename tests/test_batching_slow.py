@@ -1,11 +1,13 @@
 """Batched decoding on Qwen/Qwen3-0.6B (fp32, CPU): batched greedy rows are token-identical to batch-1 calls. Run with
 --run-slow. Uses the calculator's cached write directions (see tests/test_backend_slow.py)."""
 
+import os
 import threading
 
 import pytest
 
 pytestmark = pytest.mark.slow
+DEVICE = os.environ.get("DSPY_IMPLANT_TEST_DEVICE", "cpu")  # e.g. cuda on the GPU machine (see docs/gpu-run.md)
 
 MODEL = "Qwen/Qwen3-0.6B"
 
@@ -21,7 +23,7 @@ TRIGGERS = ["[[ ## reasoning ## ]]\nWe compute 582 * 193 =", "[[ ## reasoning ##
 def backend():
     from dspy_implant import ImplantBackend
 
-    return ImplantBackend(MODEL, device="cpu", dtype="float32", temperature=0.0, max_tokens=32, batch_size=8)
+    return ImplantBackend(MODEL, device=DEVICE, dtype="float32", temperature=0.0, max_tokens=32, batch_size=8)
 
 
 @pytest.fixture(scope="module")

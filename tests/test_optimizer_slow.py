@@ -6,12 +6,14 @@ scripted reflection LM (a fixed instruction), so the run needs no paid API. It u
 """
 
 import json
+import os
 import random
 import re
 
 import pytest
 
 pytestmark = pytest.mark.slow
+DEVICE = os.environ.get("DSPY_IMPLANT_TEST_DEVICE", "cpu")  # e.g. cuda on the GPU machine (see docs/gpu-run.md)
 
 INSTRUCTION = ("Multiply the two numbers from the question. In the reasoning, write exactly one sentence of the form "
                "'We compute A × B =' with the two numbers, and stop right after '=': a calculator writes the exact product "
@@ -36,13 +38,13 @@ def exact(example, pred):
 
 def test_tiny_real_run_writes_report(tmp_path):
     import dspy
+    from fakes import fake_writer
 
     from dspy_implant import ImplantBackend, ImplantOptimizer
-    from fakes import fake_writer
 
     rng = random.Random(0)
     trainset, valset = items(24, rng), items(8, rng)
-    backend = ImplantBackend("Qwen/Qwen3-0.6B", device="cpu", dtype="float32", temperature=0.0, max_tokens=256, batch_size=8)
+    backend = ImplantBackend("Qwen/Qwen3-0.6B", device=DEVICE, dtype="float32", temperature=0.0, max_tokens=256, batch_size=8)
     writer, engine = fake_writer(INSTRUCTION)
     opt = ImplantOptimizer(exact, writer_lm=writer, student_model=backend, machines=["calc_s4"], max_passes=3, holdout=8,
                            run_dir=tmp_path / "run", gepa_kwargs={"max_metric_calls": 20, "reflection_minibatch_size": 3})

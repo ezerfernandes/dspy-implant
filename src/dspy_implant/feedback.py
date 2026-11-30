@@ -22,6 +22,7 @@ from collections.abc import Callable, Sequence
 import dspy
 
 from dspy_implant.harness import score_with
+from dspy_implant.numbers import last_number, normalize
 from dspy_implant.registry import describe, trigger_text
 
 _FIELD = re.compile(r"\[\[ ## (\w+) ## \]\]")
@@ -96,20 +97,17 @@ def _locate(completion: str, text: str, cursor: int) -> tuple[int, str | None, s
     return i + len(text), field, before
 
 
-_THOUSANDS = re.compile(r"(?<=\d)(?:, ?| )(?=\d{3}\b)")  # '112,326', '112, 326', '112 326' (never across a line break)
-_NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
-
-
 def _copied(result: str, answer: str) -> bool:
     """Whether the answer's last number is the implant's result. Whole numbers are compared, not substrings: a result
-    of 3 is not copied by an answer of 13, nor 112326 by 1112326."""
-    numbers = _NUMBER.findall(_THOUSANDS.sub("", answer or ""))
-    if not numbers:
+    of 3 is not copied by an answer of 13, nor 112326 by 1112326. Uses dspy_implant.numbers (thousands separators,
+    the Unicode minus sign)."""
+    last = last_number(answer)
+    if last is None:
         return False
     try:
-        return float(numbers[-1]) == float(_THOUSANDS.sub("", result))
+        return float(last) == float(normalize(result))
     except ValueError:  # a written value that is not a plain number
-        return numbers[-1] == result
+        return last == result
 
 
 def implant_feedback(calls: Sequence, attached: Sequence[str], *, answer: str | None = None, answer_field: str = "answer") -> str:

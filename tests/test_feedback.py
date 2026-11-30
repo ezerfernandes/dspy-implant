@@ -129,3 +129,12 @@ def test_copy_check_compares_whole_numbers_not_substrings(answer):
     """An answer that merely contains the result's digits did not copy it: the feedback must report the disagreement."""
     text = implant_feedback([call_with(answer)], ["calc_s4"], answer=answer)
     assert "but the `answer` field says" in text and "copied" not in text
+
+
+def test_copy_check_reads_the_unicode_minus():
+    from dspy_implant.feedback import _copied
+
+    assert _copied("-333", "−333") and _copied("-333", "123 − 456 = −333") and not _copied("-333", "333")
+    c = call_with("x")
+    neg = ImplantCall(**{**c.__dict__, "writes": tuple(ImplantWrite(i, "calc_s4", d, 0, d) for i, d in enumerate("-333"))})
+    assert "copied the implant's result (-333)" in implant_feedback([neg], ["calc_s4"], answer="−333")

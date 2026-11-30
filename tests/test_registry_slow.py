@@ -4,12 +4,14 @@ The calculator test uses the veto="auto" default: the first run solves the veto 
 CPU) and caches it with the write directions under $DSPY_IMPLANT_CACHE or ~/.cache/dspy-implant.
 """
 
+import os
 import re
 
 import pytest
 import torch
 
 pytestmark = pytest.mark.slow
+DEVICE = os.environ.get("DSPY_IMPLANT_TEST_DEVICE", "cpu")  # e.g. cuda on the GPU machine (see docs/gpu-run.md)
 
 MODEL = "Qwen/Qwen3-0.6B"
 
@@ -18,7 +20,7 @@ MODEL = "Qwen/Qwen3-0.6B"
 def backend():
     from dspy_implant import ImplantBackend
 
-    return ImplantBackend(MODEL, device="cpu", dtype="float32", temperature=0.0, max_tokens=16)
+    return ImplantBackend(MODEL, device=DEVICE, dtype="float32", temperature=0.0, max_tokens=16)
 
 
 @pytest.mark.parametrize("name", ["calc_s4", "sum_fn", "expr_n", "liesnat", "boolnat", "navnat", "time_n", "track_nat"])

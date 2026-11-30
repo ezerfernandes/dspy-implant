@@ -4,13 +4,16 @@ The first run downloads the model (~1.2 GB) and solves the calculator's write di
 the solution is cached under $DSPY_IMPLANT_CACHE or ~/.cache/dspy-implant, so later runs take about a minute.
 """
 
+import os
+
 import numpy as np
 import pytest
 
 pytestmark = pytest.mark.slow
+DEVICE = os.environ.get("DSPY_IMPLANT_TEST_DEVICE", "cpu")  # e.g. cuda on the GPU machine (see docs/gpu-run.md)
 
 MODEL = "Qwen/Qwen3-0.6B"
-KW = dict(device="cpu", dtype="float32", temperature=0.0, max_tokens=24)
+KW = dict(device=DEVICE, dtype="float32", temperature=0.0, max_tokens=24)
 
 # demo.py's prompt from micromachines: the model writes its own 'a * b =' and the calculator writes the digits
 CALC_PROMPT = ("Q: What is 48 * 27?\nA: 48 * 27 = 1296.\n\n"
