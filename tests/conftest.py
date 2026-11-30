@@ -1,4 +1,10 @@
-import pytest
+import os
+
+# MKL (the CPU BLAS of the PyPI torch wheels) is not bitwise reproducible between calls by default; the bit-identity
+# tests need it to be. Must be set before torch is imported.
+os.environ.setdefault("MKL_CBWR", "COMPATIBLE")
+
+import pytest  # noqa: E402
 
 pytest_plugins = ["pytester"]
 

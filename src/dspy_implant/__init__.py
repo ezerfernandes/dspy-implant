@@ -10,7 +10,12 @@ load DSPy, torch or transformers.
 """
 
 # Public name -> module that defines it. Each bead adds its exports here.
-_EXPORTS: dict[str, str] = {}
+_EXPORTS: dict[str, str] = {
+    "ImplantBackend": "dspy_implant.backend",
+    "ImplantCall": "dspy_implant.backend",
+    "ImplantWrite": "dspy_implant.backend",
+    "ImplantEngine": "dspy_implant.backend",
+}
 
 __all__ = sorted(_EXPORTS)
 
