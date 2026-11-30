@@ -98,6 +98,7 @@ class ImplantBackend(HFBackend):
         self.cache_dir = None if cache_dir is False else Path(cache_dir) if cache_dir else default_cache_dir()
         self._veto_auto = isinstance(veto, str) and veto == "auto"
         self._veto = None if self._veto_auto else _load_veto(veto)
+        self._veto_unsaveable = isinstance(veto, torch.Tensor)  # a saved program could not rebuild it
         self._host_key: str | None = None
         self._machines: dict = {}
         self._implants: ImplantSet | None = None
@@ -299,4 +300,14 @@ _GREEDY = dict(do_sample=False, temperature=None, top_p=None, top_k=None)
 
 
 class ImplantEngine(BackendEngine):
+    """The DSPy engine of an ImplantBackend's LM. A saved program stores the backend's constructor arguments (host, revision,
+    device, dtype, chat template, implants, veto, ...); loading it with allow_unsafe_lm_state=True rebuilds the backend
+    and its implants (BackendEngine.load_state, one shared backend per state)."""
+
     backend_class = ImplantBackend
+
+    def dump_state(self) -> dict:
+        if getattr(self.backend, "_veto_unsaveable", False):
+            raise ValueError("this ImplantBackend got its veto as a tensor, which a saved program cannot rebuild: pass veto='auto' "
+                             "(the cached veto for the host) or a path to a saved veto file")
+        return super().dump_state()

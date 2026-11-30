@@ -24,6 +24,7 @@ from __future__ import annotations
 import importlib.metadata
 import json
 import logging
+from pathlib import Path
 
 import dspy
 from dspy.teleprompt.teleprompt import Teleprompter
@@ -49,11 +50,104 @@ class ImplantProgram(RecordImplants):
         self._adapter = adapter if adapter is not None else dspy.ChatAdapter()
         self.implants = None if implants is None else tuple(implants)
 
+    # --- saving -----------------------------------------------------------------------
+    def dump_state(self, json_mode=True):
+        """The student program's own state (so a plain `program.load(path, allow_unsafe_lm_state=True)` works too), with
+        the LM's backend recorded with this program's implants, plus an `implant` block: the implants, host and
+        revision, chat template kwargs, veto (and its cache path), adapter and manifest."""
+        state = self.program.dump_state(json_mode=json_mode)
+        if self.implants is not None:
+            for backend_state in _backend_states(state):
+                backend_state["implants"] = list(self.implants)
+        b = self._backend
+        veto_cache = None
+        if getattr(b, "_veto_auto", False) and getattr(b, "cache_dir", None) is not None:
+            from dspy_implant.veto import veto_path
+
+            path = veto_path(b.cache_dir, b.host_key)
+            veto_cache = str(path) if path.exists() else None
+        state["implant"] = {
+            "implants": None if self.implants is None else list(self.implants),
+            "host": getattr(b, "model_id", None), "revision": getattr(b, "revision", None),
+            "chat_template_kwargs": getattr(b, "chat_template_kwargs", None),
+            "veto": (b.init_kwargs() or {}).get("veto") if hasattr(b, "init_kwargs") else None, "veto_cache": veto_cache,
+            "adapter": type(self._adapter).__name__, "manifest": getattr(self, "implant_manifest", None),
+        }
+        return state
+
+    def load_state(self, state, *, allow_unsafe_lm_state=False):
+        """Load a saved ImplantProgram (or plain program) state: rebuilds the backend through the LM state and re-binds it."""
+        self.program.load_state({k: v for k, v in state.items() if k not in ("implant", "metadata")}, allow_unsafe_lm_state=allow_unsafe_lm_state)
+        info = state.get("implant") or {}
+        if info.get("implants") is not None:
+            self.implants = tuple(info["implants"])
+        if info.get("adapter"):
+            self._adapter = adapter_from_name(info["adapter"])
+        backend = _program_backend(self.program)
+        if backend is not None:
+            self._backend = backend
+        if info.get("manifest") is not None:
+            self.implant_manifest = info["manifest"]
+        return self
+
     def forward(self, **kwargs):
         if self.implants is not None and tuple(self._backend.implants) != self.implants:
             self._backend.set_implants(self.implants)
         with dspy.context(adapter=self._adapter):
             return super().forward(**kwargs)
+
+
+ADAPTERS = ("ChatAdapter", "JSONAdapter", "XMLAdapter")
+
+
+def adapter_from_name(name: str):
+    """The DSPy adapter a saved program names. Only known adapters: a saved file must not choose what gets called."""
+    if name not in ADAPTERS:
+        raise ValueError(f"unknown adapter {name!r} in the saved program; expected one of {', '.join(ADAPTERS)}")
+    return getattr(dspy, name)()
+
+
+def _backend_states(state):
+    """Every ImplantBackend's constructor arguments inside a dumped program state (a Predict dumps flat, a Module by name)."""
+    if isinstance(state, dict):
+        engine = state.get("engine")
+        if isinstance(engine, dict) and str(engine.get("class", "")).endswith(":ImplantEngine"):
+            backend = engine.get("state", {}).get("backend")
+            if isinstance(backend, dict):
+                yield backend
+        for value in state.values():
+            yield from _backend_states(value)
+
+
+def _program_backend(program):
+    for _, p in program.named_predictors():
+        engine = getattr(getattr(p, "lm", None), "engine", None)
+        if engine is not None and hasattr(engine, "backend") and hasattr(engine.backend, "set_implants"):
+            return engine.backend
+    return None
+
+
+def load_compiled(path, program, *, allow_unsafe_lm_state: bool = True, **backend_overrides) -> "ImplantProgram":
+    """Load a program saved with `compiled.save(path)` into `program` (a fresh copy of the student, e.g.
+    dspy.ChainOfThought("question -> answer")) and return it as an ImplantProgram: the backend is rebuilt from the saved
+    state (host, revision, chat template, implants, veto), the saved adapter is used, and the implants are attached.
+    `backend_overrides` replace saved backend arguments before it is built, e.g. device="cuda" for a program saved on a
+    CPU machine. allow_unsafe_lm_state=True is required to rebuild a custom engine; load only files you trust."""
+    import orjson
+
+    state = orjson.loads(Path(path).read_bytes())
+    for backend_state in _backend_states(state) if backend_overrides else ():
+        backend_state.update(backend_overrides)
+    program.load_state({k: v for k, v in state.items() if k not in ("implant", "metadata")}, allow_unsafe_lm_state=allow_unsafe_lm_state)
+    backend = _program_backend(program)
+    if backend is None:
+        raise ValueError(f"{path} does not hold an ImplantBackend LM: was it saved from a compiled ImplantProgram?")
+    info = state.get("implant") or {}
+    compiled = ImplantProgram(program, backend, adapter=adapter_from_name(info.get("adapter") or "ChatAdapter"),
+                              implants=info.get("implants") if info.get("implants") is not None else backend.implants)
+    compiled.implant_manifest = info.get("manifest")
+    compiled._compiled = True
+    return compiled
 
 
 def _versions() -> dict:
