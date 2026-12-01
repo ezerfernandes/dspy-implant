@@ -139,6 +139,37 @@ The student runs on `dspy_implant.ImplantBackend`, a subclass of dspy-wsp's `HFB
 wrote. With `batch_size > 1`, concurrent greedy calls decode together in left-padded batches, and each implant reads only
 its own row's tokens.
 
+## RL on the host (v0.3)
+
+`freeze_host=False` adds a step 4b to `compile`: after pruning, RL trains the host to use its implants. It needs the
+`rl` extra (`uv sync --extra rl`, which adds `peft`).
+
+```python
+optimizer = ImplantOptimizer(metric, writer_lm=..., student_model="Qwen/Qwen3-0.6B", machines=["calc_s4"], max_passes=12,
+                             freeze_host=False, rl_steps=100, rl_kwargs={"prompts_per_step": 32, "group_size": 8})
+```
+
+- **What trains.** Dr.GRPO (no KL, no std scaling) on the practice set, as in the micromachines `rl/` recipe. Rollouts
+  and the loss run with the kept implants attached, so a token an implant forces gets ≈ 0 gradient and the host learns
+  to use the implant rather than to imitate it. The default is LoRA (rank 16) on the attention and MLP projections:
+  the final norm, the LM head and the embeddings stay untouched, so the implants' write directions stay valid.
+  `rl_kwargs={"mode": "decoder"}` or `"full"` trains the weights themselves. RL changes the residual stream the
+  calculator's end-of-number veto reads, so the trained host keeps the veto it was trained with, and
+  `implant_report["rl"]["veto"]` measures that veto on the base and the RL host. `dspy_implant.rl.grpo.RLConfig` lists
+  every setting.
+- **What it is compared with.** A second RL run, "RL alone", starts from the same base host with the same prompt, data
+  order and seeds but no implants. The final check adds it as an arm (plus `frozen_host`, the v0.1 result, and
+  `rl_implants_off`), and `compiled.implant_report["rl"]["vs_rl_alone"]` is the paired gain of RL + implants over RL
+  alone, with its 95% CI.
+- **What you get back.** The compiled program runs on the trained host, which is saved in the run folder
+  (`rl/host/rl/`, a LoRA adapter of about 40 MB) and recorded in the saved program, so `load_compiled` rebuilds it on
+  top of the base model. `ImplantBackend(..., host_adapter=folder)` loads it directly.
+- **Scope.** Single-predictor programs (the whole completion is the predictor's reply). The reward replays each
+  sampled completion through the program and the metric, so it is parsed exactly as at inference.
+
+RL needs a GPU: on the dev CPU one update of 8 short rollouts takes 3-6 minutes. `examples/rl_arithmetic.py` and
+`docs/rl-gpu-run.md` run the paired comparison on arithmetic; `docs/notes/rl-grpo-spike.md` explains the design.
+
 ## Machines
 
 `machines="all"` attaches the default machine of every family. Variants within a family write on the same span and
@@ -160,7 +191,8 @@ their writes add, so at most one per family can be attached.
   batched. CPU runs are smoke-sized; full runs need a GPU (`docs/gpu-run.md`). On a cold cache, `machines="all"` also
   solves write directions for every machine (about 10 minutes each on that CPU) and builds `logic_nat` (about 4
   minutes), which takes hours on a CPU. A GPU does it in minutes.
-- **Frozen host.** `freeze_host=False` (RL to strengthen the wiring between host and implants) is planned for v0.3.
+- **RL on the host** (`freeze_host=False`, v0.3) is tested on CPU with a tiny model and single Qwen3-0.6B updates. Its
+  paired result on arithmetic needs a GPU run (`docs/rl-gpu-run.md`) and is not recorded yet.
 - **Library machines only.** A writer LM that builds new machines is planned for v0.2.
 - **Bit-identity** (silent implants, batched vs one-at-a-time decoding) is verified on CPU in fp32, which is the host's
   default dtype here. On CPU it also needs `MKL_CBWR=COMPATIBLE` set before torch is imported, because the PyPI torch

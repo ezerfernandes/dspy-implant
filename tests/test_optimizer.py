@@ -130,8 +130,10 @@ def test_no_valset_skips_the_final_check(tmp_path):
 
 
 def test_argument_checks(tmp_path):
-    with pytest.raises(NotImplementedError, match=r"v0\.3"):
+    with pytest.raises(ValueError, match="rl_steps >= 1"):  # v0.3: freeze_host=False trains the host with RL
         ImplantOptimizer(exact, student_model=FakeBackend(), freeze_host=False)
+    with pytest.raises(ValueError, match="need freeze_host=False"):
+        ImplantOptimizer(exact, student_model=FakeBackend(), rl_steps=3)
     with pytest.raises(ValueError, match="holdout"):
         ImplantOptimizer(exact, student_model=FakeBackend(), holdout=0)
     with pytest.raises(ValueError, match="both in the 'calc' family"):

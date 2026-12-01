@@ -50,9 +50,10 @@ class ImplantWrite:
 
 @dataclass
 class ImplantCall(LMCall):
-    """An LMCall plus the tokens the implants wrote."""
+    """An LMCall plus the tokens the implants wrote, and (for `sample` rollouts only) the generated token ids that RL trains on."""
 
     writes: tuple[ImplantWrite, ...] = ()
+    token_ids: tuple[int, ...] = ()
 
     @property
     def fired(self) -> bool:
@@ -90,6 +91,9 @@ class ImplantBackend(HFBackend):
         chat_template_kwargs: defaults to {"enable_thinking": False}.
         dtype: defaults to "float32", not HFBackend's "auto" (bfloat16 for Qwen3-0.6B): every implant and bit-identity
             check was verified in fp32. "bfloat16" is faster on a GPU but unverified for implants.
+        host_adapter: a folder with a host trained by RL (`ImplantOptimizer(freeze_host=False)`): a peft LoRA adapter,
+            or trained tensors (`dspy_implant.rl.host`). It is applied to the base model before the implants are built,
+            and a saved program records it. Needs the `rl` extra for a LoRA adapter.
         **kwargs: the other HFBackend arguments (device, max_tokens, temperature, ...).
 
     """
@@ -97,12 +101,17 @@ class ImplantBackend(HFBackend):
     def __init__(self, model: str, *, implants: str | Iterable[str] = (), veto: str | Path | torch.Tensor | None = "auto",
                  veto_machines: Iterable[str] | None = None, zero_os: bool = False, gain: float = DEFAULT_GAIN,
                  cache_dir: str | Path | Literal[False] | None = None, batch_size: int = 1, batch_wait: float = 0.05,
-                 chat_template_kwargs: dict | None = None, **kwargs: Any) -> None:
+                 chat_template_kwargs: dict | None = None, host_adapter: str | Path | None = None, **kwargs: Any) -> None:
         """Load the host with HFBackend, freeze its weights and attach `implants` (the class docstring lists the arguments)."""
         kwargs.setdefault("dtype", "float32")
         super().__init__(model, chat_template_kwargs={"enable_thinking": False} if chat_template_kwargs is None else chat_template_kwargs, **kwargs)
         from micromachines import VETO_MACHINES
 
+        self.host_adapter = None if host_adapter is None else str(host_adapter)
+        if self.host_adapter is not None:  # before the implants: their write directions are solved against this host
+            from dspy_implant.rl.host import apply_host_adapter
+
+            self.model = apply_host_adapter(self.model, self.host_adapter)
         for p in self.model.parameters():
             p.requires_grad_(requires_grad=False)
         # The implants' decode state lives in shared hooks, so forward passes must not interleave. DSPy runs LM calls on
@@ -116,6 +125,14 @@ class ImplantBackend(HFBackend):
         self._veto = None if self._veto_auto else _load_veto(veto)
         self._veto_unsaveable = isinstance(veto, torch.Tensor)  # a saved program could not rebuild it
         self._host_key: str | None = None
+        self._cache_key: str | None = None
+        if self.host_adapter is not None:  # a trained host keeps its training's veto and write-direction caches
+            from dspy_implant.rl.host import trained_host_info
+
+            info = trained_host_info(self.host_adapter)
+            self._cache_key = info.get("base_cache_key")
+            if self._veto_auto and info.get("veto") is not None:
+                self._veto = _load_veto(info["veto"])
         self._machines: dict[str, torch.nn.Module] = {}
         self._implants: ImplantSet | None = None
         self.batch_size = max(1, int(batch_size))
@@ -126,7 +143,7 @@ class ImplantBackend(HFBackend):
         self._worker_lock = threading.Lock()
         self._init_kwargs.update(veto=veto if isinstance(veto, str) else None, veto_machines=list(self.veto_machines), zero_os=zero_os, gain=gain,
                                  cache_dir=cache_dir if cache_dir in (None, False) else str(cache_dir), batch_size=self.batch_size,
-                                 batch_wait=self.batch_wait)
+                                 batch_wait=self.batch_wait, host_adapter=self.host_adapter)
         self.set_implants(implants)
 
     # --- implants -------------------------------------------------------------------
@@ -137,10 +154,30 @@ class ImplantBackend(HFBackend):
 
     @property
     def host_key(self) -> str:
-        """Identifies the host the write directions are solved against (model id, revision, weight fingerprint)."""
+        """Identifies the host's weights: model id, revision, a digest of `host_adapter` (when set) and the weight fingerprint.
+
+        Without a host adapter it equals `cache_key`.
+        """
         if self._host_key is None:
-            self._host_key = f"{self.model_id}@{self.revision or 'main'}:{host_fingerprint(self.model)}"
+            adapter = ""
+            if self.host_adapter is not None:
+                from dspy_implant.rl.host import adapter_digest
+
+                adapter = f"+{adapter_digest(self.host_adapter)}"
+            self._host_key = f"{self.model_id}@{self.revision or 'main'}{adapter}:{host_fingerprint(self.model)}"
         return self._host_key
+
+    @property
+    def cache_key(self) -> str:
+        """The key the implants' write directions and the auto veto are cached under (model id, revision, fingerprint).
+
+        The write directions depend only on the final norm and the LM head, which the fingerprint covers. A host trained
+        by RL uses its base host's key (recorded in its folder), so it runs with the write directions and veto it was
+        trained and evaluated with, whatever its mode.
+        """
+        if self._cache_key is None:
+            self._cache_key = f"{self.model_id}@{self.revision or 'main'}:{host_fingerprint(self.model)}"
+        return self._cache_key
 
     def set_implants(self, names: str | Iterable[str]) -> None:
         """Attach exactly the machines `names` (a list, or "all"), detaching the others.
@@ -164,7 +201,7 @@ class ImplantBackend(HFBackend):
                 self._veto = self._auto_veto()
             veto = self._veto if name in self.veto_machines else None
             self._machines[name] = build_machine(self.model, self.tokenizer, name, gain=self.gain, veto=veto, zero_os=self.zero_os,
-                                                 host_key=self.host_key, cache_dir=self.cache_dir)
+                                                 host_key=self.cache_key, cache_dir=self.cache_dir)
         return self._machines[name]
 
     def _auto_veto(self) -> torch.Tensor:
@@ -178,7 +215,7 @@ class ImplantBackend(HFBackend):
         if current is not None:
             current.detach()
         try:
-            return load_or_solve_veto(self.model, self.tokenizer, host_key=self.host_key, cache_dir=self.cache_dir)
+            return load_or_solve_veto(self.model, self.tokenizer, host_key=self.cache_key, cache_dir=self.cache_dir)
         finally:
             if current is not None:
                 self._implants = ImplantSet(self.model, current.nets)
@@ -229,8 +266,32 @@ class ImplantBackend(HFBackend):
         n = len(prompts)
         return self._generate_rows(list(prompts), [max_tokens or self.max_tokens] * n, [stop] * n, _GREEDY, seed=None)
 
+    def sample(self, prompts: Sequence[str], *, n: int = 1, temperature: float | None = None, top_p: float | None = None,
+               top_k: int | None = None, max_tokens: int | None = None, seed: int | None = None,
+               batch_rows: int | None = None) -> list[list[ImplantCall]]:
+        """Draw `n` completions for each of `prompts` (RL rollouts): one list of calls per prompt.
+
+        The rows decode together in left-padded batches of up to `batch_rows` rows (default `batch_size`), with the
+        attached implants driving and their writes recorded, as in `generate`. Batch k is seeded with `seed + k`, so a
+        seed fixes every sample. Temperature 0 decodes greedily. Each call carries its `token_ids`; calls are not recorded.
+        """
+        temperature = self.temperature if temperature is None else temperature
+        if temperature and temperature > 0:
+            sampling = {"do_sample": True, "temperature": temperature, "top_p": self.top_p if top_p is None else top_p,
+                        "top_k": self.top_k if top_k is None else top_k}
+        else:
+            sampling = _GREEDY
+        rows = [p for p in prompts for _ in range(n)]
+        size, max_tokens = max(1, int(batch_rows or self.batch_size)), max_tokens or self.max_tokens
+        calls: list[ImplantCall] = []
+        for k, i in enumerate(range(0, len(rows), size)):
+            chunk = rows[i : i + size]
+            calls += self._generate_rows(chunk, [max_tokens] * len(chunk), [()] * len(chunk), sampling, seed=None if seed is None else seed + k,
+                                         keep_ids=True)
+        return [calls[j * n : (j + 1) * n] for j in range(len(prompts))]
+
     def _generate_rows(self, prompts: list[str], max_tokens: list[int], stops: list[Sequence[str] | None], sampling: dict[str, Any],
-                       seed: int | None) -> list[ImplantCall]:
+                       seed: int | None, *, keep_ids: bool = False) -> list[ImplantCall]:
         # HFBackend.generate for one or more rows, plus the implants' record. The hooks drive the implants inside
         # model.generate, so for one row with no implants this is HFBackend's model.generate call with the same arguments.
         n_rows = len(prompts)
@@ -268,7 +329,8 @@ class ImplantBackend(HFBackend):
             writes = tuple(ImplantWrite(f.offset, f.machine, f.symbol, new[f.offset], self.tokenizer.decode([new[f.offset]]))
                            for f in fires if f.row == b and f.offset < len(new))
             n_prompt = lens[b] if lens is not None else prompt_len
-            calls.append(ImplantCall(prompt=prompts[b], completion=text, finish_reason=finish, input_tokens=n_prompt, output_tokens=len(new), writes=writes))
+            calls.append(ImplantCall(prompt=prompts[b], completion=text, finish_reason=finish, input_tokens=n_prompt, output_tokens=len(new), writes=writes,
+                                     token_ids=tuple(new) if keep_ids else ()))
         return calls
 
     # --- batching -------------------------------------------------------------------

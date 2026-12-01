@@ -8,9 +8,11 @@ Algorithm (v0.1; the reasons are in the v0.1 epic):
 4. Prune by leave-one-out on the holdout with the optimized prompt: drop each implant whose removal does not lower the
    score, keep at most `max_implants` ranked by contribution. An implant that never fired on the holdout is dropped
    without a pass: removing a silent implant cannot change any output.
+4b. With freeze_host=False (v0.3, `dspy_implant.rl.phase`): RL on the host on the practice set, with the kept implants
+   attached, plus "RL alone" (no implants) from the same base host for the paired comparison.
 5. Final check on the hidden valset: paired original (original prompt, no implants) vs compiled, same seeds. If passes
    are left, also a prompt-only arm (optimized prompt, no implants) and an implants-only arm (original prompt, kept
-   implants).
+   implants); with RL, first the RL-alone, frozen-host and implants-off arms.
 
 Budget: `max_passes` counts the harness's scoring passes (step 1, the pool pass and the ablations of step 4, and the
 optional arms of step 5); the final check itself is free, as in WeightSpace. GEPA's metric calls are budgeted separately
@@ -80,7 +82,7 @@ class ImplantProgram(RecordImplants):
         if getattr(b, "_veto_auto", False) and getattr(b, "cache_dir", None) is not None:
             from dspy_implant.veto import veto_path
 
-            path = veto_path(b.cache_dir, b.host_key)
+            path = veto_path(b.cache_dir, getattr(b, "cache_key", b.host_key))
             veto_cache = str(path) if path.exists() else None
         state["implant"] = {
             "implants": None if self.implants is None else list(self.implants),
@@ -210,22 +212,36 @@ class ImplantOptimizer(Teleprompter):
         run_dir, seed: the run folder (default implant_runs/<timestamp>) and the base seed.
         fallback_if_worse: return the original program if the final check shows a loss.
         gepa_kwargs: extra dspy.GEPA arguments (e.g. max_metric_calls, reflection_minibatch_size).
-        freeze_host: must be True in v0.1 (RL on the host arrives in v0.3).
+        freeze_host: True (default) keeps the host frozen. False adds RL on the host after pruning (v0.3,
+            `dspy_implant.rl.phase`): `rl_steps` Dr.GRPO updates with the kept implants attached, plus "RL alone"
+            (no implants) for the paired comparison; the compiled program keeps the trained host. Needs the `rl` extra
+            for LoRA (the default).
+        rl_steps, rl_kwargs: the RL phase's updates and settings (`dspy_implant.rl.grpo.RLConfig`).
         adapter: the DSPy adapter the student runs with (default dspy.ChatAdapter()).
         backend_kwargs: extra ImplantBackend arguments when student_model is an id.
 
     """
 
-    def __init__(self, metric: Callable[..., Any], *, writer_lm: dspy.LM | None = None,
+    def __init__(self, metric: Callable[..., Any], *, writer_lm: dspy.LM | None = None,  # noqa: PLR0913 - the epic's API plus v0.3's rl_steps/rl_kwargs
                  student_model: str | ImplantBackend = "Qwen/Qwen3-0.6B", machines: str | Iterable[str] = "all", max_implants: int = 5,
                  max_passes: int = 30, holdout: float = 0.25, holdout_key: Callable[[dspy.Example], Any] | None = None,
                  run_dir: str | Path | None = None, seed: int = 0, fallback_if_worse: bool = False, gepa_kwargs: Mapping[str, Any] | None = None,
-                 freeze_host: bool = True, adapter: dspy.Adapter | None = None, backend_kwargs: Mapping[str, Any] | None = None) -> None:
+                 freeze_host: bool = True, rl_steps: int = 0, rl_kwargs: Mapping[str, Any] | None = None, adapter: dspy.Adapter | None = None,
+                 backend_kwargs: Mapping[str, Any] | None = None) -> None:
         """Check the settings and resolve `machines` into the candidate pool; the arguments are described on the class."""
         super().__init__()
+        self.freeze_host = freeze_host
+        self.rl_config = None
+        if freeze_host and (rl_steps or rl_kwargs):
+            msg = "rl_steps and rl_kwargs train the host: they need freeze_host=False"
+            raise ValueError(msg)
         if not freeze_host:
-            msg = "freeze_host=False (RL on the host to strengthen its wiring to the implants) is planned for v0.3"
-            raise NotImplementedError(msg)
+            if rl_steps < 1:
+                msg = "freeze_host=False trains the host with RL: give it rl_steps >= 1"
+                raise ValueError(msg)
+            from dspy_implant.rl.grpo import RLConfig
+
+            self.rl_config = RLConfig.from_kwargs(rl_steps, rl_kwargs)
         if not holdout:
             msg = "ImplantOptimizer needs a holdout: GEPA selects prompts and pruning scores implants on it"
             raise ValueError(msg)
@@ -287,18 +303,31 @@ class ImplantOptimizer(Teleprompter):
         # 4. prune by leave-one-out on the holdout with the optimized prompt
         kept, report["pruning"] = self._prune(optimized, h)
 
+        # 4b. freeze_host=False: RL on the host with the kept implants attached, and RL alone for the comparison (v0.3)
+        rl = None
+        if not self.freeze_host:
+            from dspy_implant.rl.phase import RLPhase
+
+            rl = RLPhase(backend, h, optimized, kept, metric=self.metric, adapter=self.adapter, config=self.rl_config)
+            rl.train()
+
         # 5. final check on the hidden valset
         compiled = ImplantProgram(optimized.program, backend, adapter=self.adapter, implants=kept)
         if h.valset:
             optional_arms = {"prompt_only": (optimized, ()), "implants_only": (original, kept)}
             arms = optional_arms if h.budget.passes_left >= len(optional_arms) else {}  # optional arms, one pass each
-            check = h.final_check((original, ()), (compiled, kept), fallback_if_worse=self.fallback_if_worse, arms=arms)
+            pair = ((original, ()), (compiled, kept))
+            if rl is not None:  # every program on its own host version; the harness skips the arms past the budget
+                *pair, arms = rl.final_check_programs(original, optional_arms)
+            check = h.final_check(*pair, fallback_if_worse=self.fallback_if_worse, arms=arms)
             report["final_check"] = check
             if check["fallback"]:
                 compiled = ImplantProgram(original.program, backend, adapter=self.adapter, implants=())
                 kept = ()
         else:
             logger.warning("no valset: the compiled program is returned without the paired final check")
+        if rl is not None:  # keep the trained host (or the base host after a fallback) as the backend's host
+            report["rl"] = rl.finish(report.get("final_check"))
         backend.set_implants(kept)
         compiled.implants = tuple(kept)
 
@@ -375,7 +404,8 @@ class ImplantOptimizer(Teleprompter):
             "pool": list(self.pool),
             "host": getattr(backend, "model_id", None),
             "revision": getattr(backend, "revision", None),
-            "host_key": getattr(backend, "_host_key", None),
+            "host_key": getattr(backend, "host_key", None),
+            "host_adapter": getattr(backend, "host_adapter", None),
             "veto": {"machines": list(getattr(backend, "veto_machines", ())), "zero_os": getattr(backend, "zero_os", None)},
             "adapter": type(self.adapter).__name__,
             "versions": _versions(),
