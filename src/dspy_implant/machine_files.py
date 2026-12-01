@@ -1,0 +1,369 @@
+"""Writer-built machines on disk, and running a machine on token ids without the host.
+
+The writer's kernel writes one folder per machine, `<work>/machines/<name>/`:
+
+* `spec.json`: the spec without its build function (syms, out, key, K, W, text, description) plus size statistics;
+* `circuit.npz`: the two compiled ReLU stacks, as `micromachines.hdl.compile_net` returns them;
+* `source.py`: the writer's code that built the machine, kept for the record.
+
+The host reads these folders outside the sandbox. It loads data only (`load_machine` uses `np.load` without pickle and
+refuses links), so it never runs the writer's code: the machine is rebuilt from the compiled arrays.
+
+`Simulator` runs a machine on token ids without the host. A machine's reader is exact on the host's vocabulary (it is
+checked on every row when the machine is attached), so a token's symbol flags are exactly the symbols whose text lists
+that token.
+
+This module must not import DSPy: the writer's kernel imports it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import stat
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from dspy_wsp.edits import plain_file
+from micromachines import SPECS
+
+SPEC_FIELDS = ("syms", "out", "key", "K", "W", "text")
+OPTIONAL_FIELDS = ("description",)
+NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")
+MAX_WINDOW = 4096
+LIBRARY = frozenset(SPECS)  # the micromachines library; writer-built machines are added to SPECS later
+DEFAULT_MAX_STEPS = 64
+REAL = "fiu"  # numpy dtype kinds a weight may have: float, signed and unsigned integer
+
+
+class MachineError(ValueError):
+    """A machine, or a machine folder, that the rules refuse."""
+
+
+# --- the spec ------------------------------------------------------------------------------------------------------
+def check_name(name: object) -> str:
+    """Return `name` if it can name a writer-built machine: lowercase letters, digits and '_', not a library machine."""
+    if not isinstance(name, str) or not NAME.fullmatch(name):
+        msg = f"machine name {name!r}: use 1-40 lowercase letters, digits and '_', starting with a letter"
+        raise MachineError(msg)
+    if name in LIBRARY:
+        msg = f"{name!r} is a library machine; choose another name"
+        raise MachineError(msg)
+    return name
+
+
+def _names(value: object, field: str) -> list[str]:
+    if isinstance(value, str) or not isinstance(value, Sequence) or not value:
+        msg = f"spec[{field!r}] must be a non-empty list of symbol names"
+        raise MachineError(msg)
+    names = list(value)
+    if not all(isinstance(n, str) and n for n in names):
+        msg = f"spec[{field!r}] must hold non-empty strings"
+        raise MachineError(msg)
+    if len(set(names)) != len(names):
+        msg = f"spec[{field!r}] names a symbol twice"
+        raise MachineError(msg)
+    return names
+
+
+def _window(value: object, field: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_WINDOW:
+        msg = f"spec[{field!r}] must be an integer from 1 to {MAX_WINDOW}"
+        raise MachineError(msg)
+    return value
+
+
+def _text(value: object, sym: str) -> str | list[str]:
+    alts = [value] if isinstance(value, str) else list(value) if isinstance(value, (list, tuple)) else None
+    if not alts or not all(isinstance(a, str) and a for a in alts):
+        msg = f"text[{sym!r}] must be a non-empty string or a list of them (alternative tokens)"
+        raise MachineError(msg)
+    return alts[0] if isinstance(value, str) else alts
+
+
+def spec_data(spec: object) -> dict[str, Any]:
+    """Check a spec's fields and return them as plain data (no build function), ready for spec.json."""
+    if not isinstance(spec, Mapping):
+        msg = "the spec must be a dict"
+        raise MachineError(msg)
+    missing = [f for f in SPEC_FIELDS if f not in spec]
+    if missing:
+        msg = f"the spec is missing {', '.join(missing)}"
+        raise MachineError(msg)
+    unknown = sorted(set(spec) - {*SPEC_FIELDS, *OPTIONAL_FIELDS, "build"})
+    if unknown:
+        msg = f"the spec has unknown fields {unknown}; the fields are build, {', '.join(SPEC_FIELDS + OPTIONAL_FIELDS)}"
+        raise MachineError(msg)
+    syms, out = _names(spec["syms"], "syms"), _names(spec["out"], "out")
+    if spec["key"] not in syms:
+        msg = f"spec['key'] {spec['key']!r} must be one of spec['syms']"
+        raise MachineError(msg)
+    text = spec["text"]
+    if not isinstance(text, Mapping):
+        msg = "spec['text'] must be a dict: symbol -> its token text"
+        raise MachineError(msg)
+    absent = [s for s in dict.fromkeys(syms + out) if s not in text]
+    if absent:
+        msg = f"spec['text'] gives no token for {absent}"
+        raise MachineError(msg)
+    extra = sorted(set(text) - set(syms) - set(out))
+    if extra:
+        msg = f"spec['text'] has entries for {extra}, which are neither in syms nor in out"
+        raise MachineError(msg)
+    data: dict[str, Any] = {
+        "syms": syms, "out": out, "key": spec["key"], "K": _window(spec["K"], "K"), "W": _window(spec["W"], "W"),
+        "text": {s: _text(text[s], s) for s in dict.fromkeys(syms + out)},
+    }
+    description = spec.get("description", "")
+    if not isinstance(description, str):
+        msg = "spec['description'] must be a string"
+        raise MachineError(msg)
+    data["description"] = description
+    return data
+
+
+def encode(tok: Any, text: str) -> list[int]:
+    """Token ids of `text` with no special tokens (a transformers tokenizer or a `tokenizers.Tokenizer`)."""
+    try:
+        return list(tok(text, add_special_tokens=False)["input_ids"])
+    except TypeError:  # a tokenizers.Tokenizer is not callable
+        return list(tok.encode(text, add_special_tokens=False).ids)
+
+
+def token_ids(tok: Any, data: Mapping[str, Any]) -> dict[str, list[int]]:
+    """Return symbol -> the host token ids that stand for it (each alternative must be exactly one token; an output writes its first)."""
+    ids = {}
+    for sym, text in data["text"].items():
+        got = []
+        for alt in [text] if isinstance(text, str) else text:
+            t = encode(tok, alt)
+            if len(t) != 1:
+                msg = f"text[{sym!r}]: {alt!r} is {len(t)} tokens of the host ({t}); each alternative must be exactly one token"
+                raise MachineError(msg)
+            got.append(t[0])
+        ids[sym] = got
+    return ids
+
+
+# --- the compiled circuits -----------------------------------------------------------------------------------------
+def _layer(layer: object, wires: int, label: str) -> int:
+    """Check one (idx, W, b) layer that reads from `wires` wires; return its number of units."""
+    if not isinstance(layer, (list, tuple)) or len(layer) != 3:  # noqa: PLR2004 (idx, W, b)
+        msg = f"{label} must be (idx, W, b)"
+        raise MachineError(msg)
+    idx, w, b = (np.asarray(a) for a in layer)
+    if idx.ndim != 1 or not np.issubdtype(idx.dtype, np.integer) or (idx.size and (idx.min() < 0 or idx.max() >= wires)):
+        msg = f"{label}: idx must be a 1-d integer array of wires in 0..{wires - 1}"
+        raise MachineError(msg)
+    if b.ndim != 1 or w.shape != (b.size, idx.size):
+        msg = f"{label}: W has shape {w.shape}, expected (len(b), len(idx)) = {(b.size, idx.size)}"
+        raise MachineError(msg)
+    if w.dtype.kind not in REAL or b.dtype.kind not in REAL:  # not bool, complex, text or objects
+        msg = f"{label}: W and b must be real numbers (they are {w.dtype} and {b.dtype})"
+        raise MachineError(msg)
+    if not (np.isfinite(w).all() and np.isfinite(b).all()):
+        msg = f"{label}: weights must be finite"
+        raise MachineError(msg)
+    return b.size
+
+
+def check_circuit(circuit: object, n_in: int, label: str) -> int:
+    """Check a compiled stack (`compile_net`'s dict) that reads `n_in` inputs; return its number of outputs."""
+    if not isinstance(circuit, Mapping) or not {"layers", "out", "n_in", "n_units"} <= set(circuit):
+        msg = f"{label} must be the dict compile_net returns (layers, out, n_in, n_units)"
+        raise MachineError(msg)
+    if circuit["n_in"] != n_in:
+        msg = f"{label} reads {circuit['n_in']} inputs; it must read {n_in}"
+        raise MachineError(msg)
+    wires = n_in
+    for i, layer in enumerate(circuit["layers"]):
+        wires += _layer(layer, wires, f"{label} layer {i}")
+    if wires - n_in != circuit["n_units"]:
+        msg = f"{label}: n_units is {circuit['n_units']}, but its layers have {wires - n_in} units"
+        raise MachineError(msg)
+    return _layer(circuit["out"], wires, f"{label} output")
+
+
+def check_circuits(data: Mapping[str, Any], stack1: object, stack2: object) -> None:
+    """Check that the two stacks fit the spec.
+
+    Stack 1 reads the window (K tokens x one flag per symbol) and writes the state. Stack 2 reads the window and the state
+    copied from the key token, and writes one value per output symbol.
+    """
+    window = data["K"] * len(data["syms"])
+    n_state = check_circuit(stack1, window, "stack 1")
+    n_out = check_circuit(stack2, window + n_state, "stack 2")
+    if n_out != len(data["out"]):
+        msg = f"stack 2 writes {n_out} values; the spec has {len(data['out'])} output symbols"
+        raise MachineError(msg)
+
+
+def circuit_stats(circuit: Mapping[str, Any]) -> dict[str, int]:
+    """Return a stack's ReLU units, layers and nonzero weights."""
+    mats = [layer[1] for layer in circuit["layers"]] + [circuit["out"][1]]
+    return {"units": int(circuit["n_units"]), "layers": len(circuit["layers"]), "nonzero_weights": int(sum(np.count_nonzero(w) for w in mats))}
+
+
+def _flatten(prefix: str, circuit: Mapping[str, Any]) -> dict[str, np.ndarray]:
+    arrays = {f"{prefix}.n_in": np.asarray(circuit["n_in"]), f"{prefix}.n_units": np.asarray(circuit["n_units"]),
+              f"{prefix}.n_layers": np.asarray(len(circuit["layers"]))}
+    for name, (idx, w, b) in [*((str(i), layer) for i, layer in enumerate(circuit["layers"])), ("out", circuit["out"])]:
+        arrays[f"{prefix}.{name}.idx"] = np.asarray(idx, dtype=np.int64)
+        arrays[f"{prefix}.{name}.W"] = np.asarray(w, dtype=np.float32)
+        arrays[f"{prefix}.{name}.b"] = np.asarray(b, dtype=np.float32)
+    return arrays
+
+
+def _unflatten(arrays: Mapping[str, np.ndarray], prefix: str) -> dict[str, Any]:
+    def layer(name: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        return arrays[f"{prefix}.{name}.idx"], arrays[f"{prefix}.{name}.W"], arrays[f"{prefix}.{name}.b"]
+
+    def count(name: str) -> int:
+        value = arrays[f"{prefix}.{name}"]
+        if value.ndim != 0 or value.dtype.kind not in "iu" or value < 0:
+            msg = f"circuit.npz: {prefix}.{name} must be one non-negative integer, not {value!r}"
+            raise MachineError(msg)
+        return int(value)
+
+    try:
+        return {"layers": [layer(str(i)) for i in range(count("n_layers"))], "out": layer("out"), "n_in": count("n_in"), "n_units": count("n_units")}
+    except KeyError as e:
+        msg = f"circuit.npz is missing {e.args[0]}"
+        raise MachineError(msg) from None
+
+
+# --- the folder ----------------------------------------------------------------------------------------------------
+def _real_dir(path: Path) -> bool:
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def machine_dir(machines_dir: str | Path, name: str) -> Path:
+    """Return the folder of machine `name`, refusing a machines folder or a machine folder that is a link."""
+    root = Path(machines_dir)
+    folder = root / check_name(name)
+    for path in (root, folder):
+        if path.is_symlink():
+            msg = f"{path} is a link, not a folder; machines must be files in the work folder itself"
+            raise MachineError(msg)
+    return folder
+
+
+def _write(path: Path, write: Any) -> None:
+    """Write atomically, so a crash never leaves half a file behind."""
+    tmp = path.with_name(path.name + ".tmp")
+    with tmp.open("wb") as f:
+        write(f)
+    tmp.replace(path)
+
+
+def save_machine(machines_dir: str | Path, name: str, data: Mapping[str, Any], stack1: Mapping[str, Any], stack2: Mapping[str, Any],
+                 source: str) -> Path:
+    """Write machine `name`'s folder: spec.json, circuit.npz and source.py. Returns the folder."""
+    folder = machine_dir(machines_dir, name)
+    folder.mkdir(parents=True, exist_ok=True)
+    arrays = {**_flatten("stack1", stack1), **_flatten("stack2", stack2)}
+    spec = {"name": name, **data, "stats": {"stack1": circuit_stats(stack1), "stack2": circuit_stats(stack2)}}
+    _write(folder / "circuit.npz", lambda f: np.savez(f, **arrays))
+    _write(folder / "spec.json", lambda f: f.write(json.dumps(spec, indent=1).encode()))
+    _write(folder / "source.py", lambda f: f.write(source.encode()))
+    return folder
+
+
+def machine_names(machines_dir: str | Path) -> list[str]:
+    """Return the names of the machine folders in `machines_dir` (links and stray files are left out)."""
+    root = Path(machines_dir)
+    if not _real_dir(root):
+        return []
+    return sorted(p.name for p in root.iterdir() if NAME.fullmatch(p.name) and p.name not in LIBRARY and _real_dir(p))
+
+
+def load_machine(machines_dir: str | Path, name: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Read machine `name`'s folder as data: (spec data, stack 1, stack 2), all checked. Never runs the writer's code."""
+    folder = machine_dir(machines_dir, name)
+    if not _real_dir(folder):
+        msg = f"there is no machine named {name!r} in {machines_dir}"
+        raise MachineError(msg)
+    for f in ("spec.json", "circuit.npz"):
+        if not plain_file(folder / f):
+            msg = f"{name}/{f} is missing, or is a link rather than a file"
+            raise MachineError(msg)
+    try:
+        raw = json.loads((folder / "spec.json").read_text())
+    except ValueError as e:
+        msg = f"{name}/spec.json is not valid JSON: {e}"
+        raise MachineError(msg) from None
+    if not isinstance(raw, dict) or raw.get("name") != name:
+        msg = f"{name}/spec.json does not describe machine {name!r}"
+        raise MachineError(msg)
+    data = spec_data({k: v for k, v in raw.items() if k not in ("name", "stats")})
+    try:
+        with np.load(folder / "circuit.npz", allow_pickle=False) as npz:
+            arrays = {k: npz[k] for k in npz.files}
+    except ValueError as e:
+        msg = f"{name}/circuit.npz cannot be read as plain arrays: {e}"
+        raise MachineError(msg) from None
+    stack1, stack2 = _unflatten(arrays, "stack1"), _unflatten(arrays, "stack2")
+    check_circuits(data, stack1, stack2)
+    return data, stack1, stack2
+
+
+def install(name: str, data: Mapping[str, Any], stack1: Mapping[str, Any], stack2: Mapping[str, Any]) -> None:
+    """Add machine `name` to `micromachines.SPECS`, so micromachines builds it like a library machine (from the arrays)."""
+    check_name(name)
+    SPECS[name] = {**data, "text": {s: tuple(t) if isinstance(t, list) else t for s, t in data["text"].items()},
+                   "build": lambda: (stack1, stack2)}
+
+
+# --- running a machine without the host ----------------------------------------------------------------------------
+class Simulator:
+    """Run an installed machine on token ids, as the host would drive it, but without the host.
+
+    The flags of a token are the symbols whose text lists it (what an exact reader computes), and each output symbol
+    writes its first token, which the machine reads back on the next step.
+    """
+
+    def __init__(self, name: str, ids: Mapping[str, list[int]]) -> None:
+        """Build the machine `name` (it must be in `micromachines.SPECS`); `ids` maps each symbol to its token ids."""
+        import torch
+        from micromachines import Micromachine
+
+        spec = SPECS[name]
+        self.net = Micromachine(name).eval()
+        self.syms = list(spec["syms"])
+        self.out = list(spec["out"])
+        self.out_ids = [ids[o][0] for o in self.out]
+        self._ids = {s: set(ids[s]) for s in self.syms}
+        self._torch = torch
+
+    def flags(self, token_ids: Sequence[int]) -> Any:
+        """Return the (T, n_sym) 0/1 symbol flags of a token sequence."""
+        rows = [[1.0 if t in self._ids[s] else 0.0 for s in self.syms] for t in token_ids]
+        return self._torch.tensor(rows, dtype=self._torch.float32).reshape(len(rows), len(self.syms))
+
+    def run(self, context_ids: Sequence[int], max_steps: int = DEFAULT_MAX_STEPS) -> tuple[list[int], str | None]:
+        """Prime on `context_ids`, then let the machine write until it is silent. Returns (written token ids, error or None).
+
+        An error is an output that is not exactly one-hot or all zeros, or a machine still writing after `max_steps` tokens.
+        """
+        torch = self._torch
+        written: list[int] = []
+        with torch.no_grad():
+            if not context_ids:
+                return written, None
+            e = self.net.prime_sym(self.flags(context_ids)[None])[0, -1]
+            for _ in range(max_steps):
+                hot = e == 1
+                if not bool(((e == 0) | hot).all()) or int(hot.sum()) > 1:
+                    values = {o: float(v) for o, v in zip(self.out, e.tolist(), strict=True) if v != 0}
+                    return written, f"after {len(written)} written tokens the output is not one-hot: {values}"
+                if not bool(hot.any()):
+                    return written, None
+                written.append(self.out_ids[int(e.argmax())])
+                e = self.net.step_sym(self.flags(written[-1:]))[0, 0]
+        return written, f"still writing after {max_steps} tokens"
