@@ -7,7 +7,7 @@
     Net, Lin, lsum, compile_net, ReLUNet   the micromachines HDL (also the modules hdl and micromachines)
     SPECS, DESCRIPTION                     the library machines
     tok, embedding()                       the host's tokenizer and a float32 copy of its input embedding matrix
-    register_machine(name, spec, reference), test_machine(name, cases)
+    register_machine(name, spec, reference, cases), test_machine(name, cases=None)
     WORK, MACHINES, MODEL                  the work folder, its machines/ folder and the host's files (read-only)
 
 The sandbox may read the Python runtime, dspy-wsp, this package and the host's files, and write only the work folder.

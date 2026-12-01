@@ -51,7 +51,7 @@ def test_scripted_writer_session_builds_and_tests_a_machine_in_the_sandbox(host_
             "True\ntest_machine('copy'): 4 cases, 4 match the reference, 0 differ, 0 errors\n"
             "  'a x' -> 'a z'\n  'b x' -> 'b z'\n  'c x' -> ''\n  'x' -> ''")
         # the files appear in the work folder
-        assert sorted(p.name for p in (work / "machines" / "copy").iterdir()) == ["circuit.npz", "source.py", "spec.json"]
+        assert sorted(p.name for p in (work / "machines" / "copy").iterdir()) == ["cases.json", "circuit.npz", "source.py", "spec.json"]
         assert "register_machine('copy', COPY_SPEC, copy_ref)" in (work / "machines" / "copy" / "source.py").read_text()
         # network access is blocked
         net = k.run("import socket\ntry:\n    socket.create_connection(('1.1.1.1', 80), timeout=5)\n    print('connected')\n"
@@ -75,11 +75,12 @@ def test_scripted_writer_session_builds_and_tests_a_machine_in_the_sandbox(host_
 def test_a_restarted_kernel_has_the_machine_api_and_the_registered_machines(host_dir, tmp_path):
     with kernel(host_dir, tmp_path) as k:
         k.run(TOY)
-        k.run("register_machine('copy', COPY_SPEC, copy_ref)")
+        k.run("register_machine('copy', COPY_SPEC, copy_ref, ['a x', 'c x', 'a x a'])")
         k.restart()
         assert k.run("'COPY_SPEC' in globals()") == "False"
-        assert k.run("test_machine('copy', ['a x'])").endswith("no reference to compare with (the kernel restarted since it was "
-                                                              "registered: register it again)\n  'a x' -> 'a z'")
+        assert k.run("test_machine('copy', ['a x'])").endswith("or register it again\n  'a x' -> 'a z'")
+        assert k.run("test_machine('copy')") == ("test_machine('copy'): 3 cases, 2 match the reference, 1 differ, 0 errors\n"
+                                                 "  DIFFERS 'a x a' -> 'z' (reference: '')")
 
 
 def test_sandbox_auto_refuses_to_start_without_a_sandbox(host_dir, tmp_path, monkeypatch):

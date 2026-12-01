@@ -29,4 +29,4 @@ def test_a_writer_session_copies_a_digit_on_the_qwen3_tokenizer(tmp_path):
             "  '7=' -> '7.'\n  'x = 40=' -> '0.'\n  'It is 3=' -> '3.'\n  '=' -> ''\n  '7' -> ''\n  'a=' -> ''")
         assert k.run("tuple(embedding().shape), tok.decode(tok('7=')['input_ids'])") == "((151936, 1024), '7=')"
         assert k.run("import torch, os\ntorch.cuda.is_available(), os.environ['CUDA_VISIBLE_DEVICES']") == "(False, '')"
-    assert sorted(p.name for p in (tmp_path / "work" / "machines" / "digit_copy").iterdir()) == ["circuit.npz", "source.py", "spec.json"]
+    assert sorted(p.name for p in (tmp_path / "work" / "machines" / "digit_copy").iterdir()) == ["cases.json", "circuit.npz", "source.py", "spec.json"]

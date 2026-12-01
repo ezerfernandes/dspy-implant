@@ -6,7 +6,8 @@ weight-edit API (there are no weight edits here) with:
 * the micromachines HDL: `Net`, `Lin`, `lsum`, `compile_net`, `ReLUNet` (and the modules `hdl`, `micromachines`);
 * the library: `SPECS` and `DESCRIPTION`;
 * the host: `tok` (dspy-wsp's tokenizer, kept) and `embedding()`, a float32 copy of the host's input embedding matrix;
-* `register_machine(name, spec, reference)`: check a machine, compile it and write its folder to `WORK/machines/<name>/`;
+* `register_machine(name, spec, reference, cases)`: check a machine, compile it, compute the expected output of each
+  case with the reference, and write its folder to `WORK/machines/<name>/`;
 * `test_machine(name, cases)`: run a registered machine on texts or token ids, without the host, and compare it with its
   reference.
 
@@ -54,8 +55,8 @@ class TestReport(list):
             differ = sum(r["error"] is None and not r["ok"] for r in self)
             head = f"test_machine({self.name!r}): {len(self)} cases, {len(self) - differ - errors} match the reference, {differ} differ, {errors} errors"
         else:
-            head = (f"test_machine({self.name!r}): {len(self)} cases, {errors} errors; no reference to compare with "
-                    "(the kernel restarted since it was registered: register it again)")
+            head = (f"test_machine({self.name!r}): {len(self)} cases, {errors} errors; no reference in memory (the kernel restarted "
+                    "since it was registered): call test_machine(name) with no cases to compare with the saved cases, or register it again")
         bad = [r for r in self if not r["ok"]]
         lines = [head]
         for r in (bad or list(self))[:SHOWN]:
@@ -100,12 +101,33 @@ class MachineAPI:
             lines += [f"# --- cell {i} ---", cell.rstrip(), ""]
         return "\n".join(lines)
 
-    def register_machine(self, name: str, spec: Mapping[str, Any], reference: Callable[[str], str | None]) -> None:
+    def _expectations(self, reference: Callable[[str], str | None], cases: object) -> list[dict[str, str]]:
+        """Run the reference on each case context and return the cases.json rows (refuses a reference that fails)."""
+        texts = [cases] if isinstance(cases, str) else list(cases) if isinstance(cases, Sequence) else None
+        if texts is None or not all(isinstance(c, str) for c in texts):
+            msg = "cases must be a list of context texts: the inputs the machine is checked on"
+            raise mf.MachineError(msg)
+        rows = []
+        for context in texts:
+            try:
+                expected = reference(context)
+            except Exception as e:
+                msg = f"the reference raised {type(e).__name__}: {e} on the case {context!r:.200}"
+                raise mf.MachineError(msg) from e
+            if expected is not None and not isinstance(expected, str):
+                msg = f"the reference must return a text ('' or None where the machine stays silent), not {expected!r:.100}"
+                raise mf.MachineError(msg)
+            rows.append({"context": context, "expected": expected or ""})
+        return mf.check_cases(rows)
+
+    def register_machine(self, name: str, spec: Mapping[str, Any], reference: Callable[[str], str | None],
+                         cases: Sequence[str] = ()) -> None:
         """Check machine `name`, compile it with spec['build'](), and write its folder to WORK/machines/<name>/.
 
         `spec` holds build, syms, out, key, K, W, text and optionally description. `reference(context)` returns the text
-        the machine should write after `context` ('' or None where it must stay silent). Registering a name again
-        replaces the machine.
+        the machine should write after `context` ('' or None where it must stay silent). `cases` are the contexts the
+        verifier checks the machine on: enumerated small inputs, random samples and near misses. Their expected outputs
+        are computed here and saved in cases.json. Registering a name again replaces the machine.
         """
         mf.check_name(name)
         if not isinstance(spec, Mapping) or not callable(spec.get("build")):
@@ -116,13 +138,14 @@ class MachineAPI:
             raise mf.MachineError(msg)
         data = mf.spec_data(spec)
         mf.token_ids(self.tok, data)
+        rows = self._expectations(reference, cases)
         built = spec["build"]()
         if not isinstance(built, (list, tuple)) or len(built) != 2:  # noqa: PLR2004 (stack 1, stack 2)
             msg = "spec['build']() must return two compiled stacks: (compile_net(...), compile_net(...))"
             raise mf.MachineError(msg)
         stack1, stack2 = built
         mf.check_circuits(data, stack1, stack2)
-        folder = mf.save_machine(self.machines_dir, name, data, stack1, stack2, self._source(name, spec, reference))
+        folder = mf.save_machine(self.machines_dir, name, data, stack1, stack2, self._source(name, spec, reference), rows)
         data, stack1, stack2 = mf.load_machine(self.machines_dir, name)  # test_machine runs exactly what the host will load
         mf.install(name, data, stack1, stack2)
         self._loaded.add(name)
@@ -130,6 +153,20 @@ class MachineAPI:
         s1, s2 = mf.circuit_stats(stack1), mf.circuit_stats(stack2)
         print(f"registered {name}: stack 1 has {s1['units']} ReLU units and {s1['nonzero_weights']} nonzero weights, "  # noqa: T201 (the writer reads it)
               f"stack 2 has {s2['units']} and {s2['nonzero_weights']}; files in {folder}")
+        print(self._case_summary(name, rows))  # noqa: T201
+
+    def _case_summary(self, name: str, rows: list[dict[str, str]]) -> str:
+        firing = sum(bool(r["expected"]) for r in rows)
+        line = f"cases: {len(rows)} ({firing} where it writes, {len(rows) - firing} where it stays silent)"
+        if firing < mf.MIN_FIRING_CASES or len(rows) - firing < mf.MIN_SILENT_CASES:
+            line += (f"; verification needs at least {mf.MIN_FIRING_CASES} where it writes and {mf.MIN_SILENT_CASES} where it stays "
+                     "silent: pass more cases")
+        if not rows:
+            return line
+        report = self.test_machine(name)
+        if report.ok:
+            return f"{line}; the machine matches all of them"
+        return f"{line}\n{report!r}"
 
     def _ensure_loaded(self, name: str) -> Mapping[str, Any]:
         """Return the installed spec of machine `name`, rebuilding it from its folder if it was registered before a restart."""
@@ -142,15 +179,20 @@ class MachineAPI:
             self._loaded.add(name)
         return mf.SPECS[name]
 
-    def test_machine(self, name: str, cases: str | Sequence[str | Sequence[int]], max_steps: int = mf.DEFAULT_MAX_STEPS) -> TestReport:
+    def test_machine(self, name: str, cases: str | Sequence[str | Sequence[int]] | None = None, max_steps: int = mf.DEFAULT_MAX_STEPS) -> TestReport:
         """Run machine `name` on each case without the host and compare its output with the reference.
 
         A case is a context text (tokenized with `tok`) or a list of token ids. The machine reads the context, then
-        writes until it is silent; its output is the decoded text of the tokens it wrote. Returns a TestReport.
+        writes until it is silent; its output is the decoded text of the tokens it wrote. With no cases, it runs the
+        cases saved at registration and compares with their saved expected outputs. Returns a TestReport.
         """
         sim = mf.Simulator(name, mf.token_ids(self.tok, self._ensure_loaded(name)))
+        if cases is None:
+            saved = mf.read_machine(self.machines_dir, name).cases
+            items = [(c["context"], mf.encode(self.tok, c["context"]), c["expected"], None) for c in saved]
+            return self._report(name, sim, items, max_steps, has_reference=True)
         reference = self.references.get(name)
-        rows = []
+        items = []
         for case in [cases] if isinstance(cases, str) else cases:
             if isinstance(case, str):
                 context, ids = case, mf.encode(self.tok, case)
@@ -160,17 +202,25 @@ class MachineAPI:
             else:
                 ids = [int(t) for t in case]
                 context = self.tok.decode(ids)
-            written, error = sim.run(ids, max_steps)
-            output = self.tok.decode(written)
-            expected = None
+            expected, error = None, None
             if reference is not None:
                 try:
                     expected = reference(context) or ""
                 except Exception as e:  # noqa: BLE001 (the writer's reference: report it, do not stop the test)
-                    error = error or f"the reference raised {type(e).__name__}: {e}"
+                    error = f"the reference raised {type(e).__name__}: {e}"
+            items.append((context, ids, expected, error))
+        return self._report(name, sim, items, max_steps, has_reference=reference is not None)
+
+    def _report(self, name: str, sim: mf.Simulator, items: list[tuple[str, list[int], str | None, str | None]], max_steps: int, *,
+                has_reference: bool) -> TestReport:
+        rows = []
+        for context, ids, expected, reference_error in items:
+            written, error = sim.run(ids, max_steps)
+            error = error or reference_error
+            output = self.tok.decode(written)
             ok = error is None and (expected is None or output == expected)
             rows.append({"context": context, "output": output, "expected": expected, "ok": ok, "error": error})
-        return TestReport(name, rows, has_reference=reference is not None)
+        return TestReport(name, rows, has_reference=has_reference)
 
 
 def setup(ns: dict[str, Any], cfg: Mapping[str, Any], cells: list[str] | None = None) -> MachineAPI:

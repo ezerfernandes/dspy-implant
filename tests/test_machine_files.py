@@ -169,7 +169,7 @@ def saved(tmp_path, name="copy", source="# the source\n"):
 
 def test_save_then_load_round_trips_the_machine(tmp_path):
     machines, folder = saved(tmp_path)
-    assert sorted(p.name for p in folder.iterdir()) == ["circuit.npz", "source.py", "spec.json"]
+    assert sorted(p.name for p in folder.iterdir()) == ["cases.json", "circuit.npz", "source.py", "spec.json"]
     spec = json.loads((folder / "spec.json").read_text())
     assert spec["name"] == "copy"
     assert spec["stats"]["stack1"] == {"units": 1, "layers": 1, "nonzero_weights": 2}
@@ -187,7 +187,7 @@ def test_saving_again_replaces_the_machine(tmp_path):
     saved(tmp_path, source="old")
     _machines, folder = saved(tmp_path, source="new")
     assert (folder / "source.py").read_text() == "new"
-    assert sorted(p.name for p in folder.iterdir()) == ["circuit.npz", "source.py", "spec.json"]
+    assert sorted(p.name for p in folder.iterdir()) == ["cases.json", "circuit.npz", "source.py", "spec.json"]
 
 
 def test_machine_names_lists_only_real_machine_folders(tmp_path):
@@ -224,7 +224,7 @@ def test_load_refuses_linked_files(tmp_path, link):
         (folder / "spec.json").symlink_to(outside)
     else:
         os.link(outside, folder / "spec.json")
-    with pytest.raises(mf.MachineError, match=r"spec.json is missing, or is a link"):
+    with pytest.raises(mf.MachineError, match=r"spec\.json is a link"):
         mf.load_machine(machines, "copy")
 
 
@@ -361,3 +361,123 @@ def test_simulator_flags_are_the_symbols_listing_each_token(tok):
     assert sim.flags([]).shape == (0, 3)
     out, error = sim.run(ids_of(tok, "c x"))
     assert (tok.decode(out), error) == ("a z", None)
+
+
+# --- cases.json, fingerprints and reads that never follow links ---------------------------------------------------
+CASES = [{"context": "a x", "expected": "a z"}, {"context": "c x", "expected": ""}]
+
+
+def test_read_machine_returns_the_cases_and_a_fingerprint(tmp_path):
+    machines = tmp_path / "machines"
+    mf.save_machine(machines, "copy", data(), *build_copy(), "src", CASES)
+    m = mf.read_machine(machines, "copy")
+    assert (m.name, m.data, m.cases) == ("copy", data(), CASES)
+    assert len(m.fingerprint) == 64
+    assert mf.read_machine(machines, "copy").fingerprint == m.fingerprint
+    (machines / "copy" / "source.py").write_text("changed")  # the record is not part of the machine
+    assert mf.read_machine(machines, "copy").fingerprint == m.fingerprint
+    mf.save_machine(machines, "copy", data(), *build_copy(), "src", CASES[:1])
+    assert mf.read_machine(machines, "copy").fingerprint != m.fingerprint
+
+
+def test_a_machine_without_cases_json_reads_as_no_cases(tmp_path):
+    machines, folder = saved(tmp_path)
+    assert json.loads((folder / "cases.json").read_text()) == []
+    (folder / "cases.json").unlink()
+    assert mf.read_machine(machines, "copy").cases == []
+
+
+@pytest.mark.parametrize("cases", [
+    {"context": "a"},
+    [{"context": "a x"}],
+    [{"context": "a x", "expected": 3}],
+    [{"context": "a x", "expected": "a z", "extra": 1}],
+    [{"context": "a" * (mf.MAX_CONTEXT_CHARS + 1), "expected": ""}],
+    [{"context": "a", "expected": ""}] * (mf.MAX_CASES + 1),
+])
+def test_check_cases_refuses_malformed_cases(cases):
+    with pytest.raises(mf.MachineError, match="case"):
+        mf.check_cases(cases)
+
+
+def test_read_machine_refuses_malformed_cases_json(tmp_path):
+    machines, folder = saved(tmp_path)
+    (folder / "cases.json").write_text('[{"context": 1}]')
+    with pytest.raises(mf.MachineError, match="each case must be"):
+        mf.read_machine(machines, "copy")
+    (folder / "cases.json").write_text("[")
+    with pytest.raises(mf.MachineError, match=r"cases\.json is not valid JSON"):
+        mf.read_machine(machines, "copy")
+
+
+def test_read_refuses_a_fifo_without_hanging(tmp_path):
+    machines, folder = saved(tmp_path)
+    (folder / "cases.json").unlink()
+    os.mkfifo(folder / "cases.json")
+    with pytest.raises(mf.MachineError, match="special file"):
+        mf.read_machine(machines, "copy")
+
+
+def test_read_refuses_an_oversized_file(tmp_path, monkeypatch):
+    machines, _ = saved(tmp_path)
+    monkeypatch.setattr(mf, "MAX_FILE_BYTES", 100)
+    with pytest.raises(mf.MachineError, match="bytes; the limit is 100"):
+        mf.read_machine(machines, "copy")
+
+
+def test_read_never_follows_a_link_swapped_in_after_the_check(tmp_path, monkeypatch):
+    machines, folder = saved(tmp_path)
+    folder.rename(tmp_path / "real")
+    monkeypatch.setattr(mf, "machine_dir", lambda root, name: None)  # the link appears after the path check
+    (machines / "copy").symlink_to(tmp_path / "real")
+    with pytest.raises(mf.MachineError, match="is a link or a file, not a folder"):
+        mf.read_machine(machines, "copy")
+    (machines / "copy").unlink()
+    (tmp_path / "other").symlink_to(tmp_path / "real")
+    with pytest.raises(mf.MachineError, match="is a link or a file, not a folder"):
+        mf.read_machine(tmp_path / "other", "copy")
+    with pytest.raises(mf.MachineError, match="there is no machines folder"):
+        mf.read_machine(tmp_path / "absent", "copy")
+
+
+def test_read_reports_a_file_that_cannot_be_opened(tmp_path):
+    machines, folder = saved(tmp_path)
+    (folder / "cases.json").unlink()
+    (folder / "cases.json").mkdir()
+    with pytest.raises(mf.MachineError, match=r"cases\.json is a link or a special file"):
+        mf.read_machine(machines, "copy")
+
+
+def npz_arrays(folder):
+    with np.load(folder / "circuit.npz") as npz:
+        return {k: npz[k] for k in npz.files}
+
+
+def test_read_refuses_an_npz_that_unpacks_past_the_limit(tmp_path, monkeypatch):
+    """A compressed npz far under the file-size limit can unpack to far more: the unpacked size counts, before any array is read."""
+    machines, folder = saved(tmp_path)
+    np.savez_compressed(folder / "circuit.npz", **npz_arrays(folder), junk=np.zeros(1_000_000, dtype=np.float32))
+    assert (folder / "circuit.npz").stat().st_size < 50_000
+    monkeypatch.setattr(mf, "MAX_FILE_BYTES", 50_000)
+    with pytest.raises(mf.MachineError, match=r"circuit\.npz unpacks to 4,00\d,\d{3} bytes; the limit is 50,000"):
+        mf.read_machine(machines, "copy")
+
+
+def test_read_refuses_an_array_header_that_claims_a_huge_shape(tmp_path):
+    import io
+    import zipfile
+
+    machines, folder = saved(tmp_path)
+    header = io.BytesIO()
+    np.lib.format.write_array_header_1_0(header, {"descr": "<f4", "fortran_order": False, "shape": (10**13,)})  # 36 TiB
+    with zipfile.ZipFile(folder / "circuit.npz", "a") as z:
+        z.writestr("huge.npy", header.getvalue())
+    with pytest.raises(mf.MachineError, match=r"circuit\.npz cannot be read as plain arrays"):  # MemoryError, or EOF where overcommit allows it
+        mf.read_machine(machines, "copy")
+
+
+def test_read_refuses_a_truncated_npz(tmp_path):
+    machines, folder = saved(tmp_path)
+    (folder / "circuit.npz").write_bytes((folder / "circuit.npz").read_bytes()[:50])
+    with pytest.raises(mf.MachineError, match="cannot be read as plain arrays"):
+        mf.read_machine(machines, "copy")

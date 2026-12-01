@@ -36,7 +36,7 @@ def api(tok, tmp_path):
 def test_register_machine_writes_the_folder_and_says_so(api, tmp_path, capsys):
     api.register_machine("copy", COPY_SPEC, copy_ref)
     folder = tmp_path / "work" / "machines" / "copy"
-    assert sorted(p.name for p in folder.iterdir()) == ["circuit.npz", "source.py", "spec.json"]
+    assert sorted(p.name for p in folder.iterdir()) == ["cases.json", "circuit.npz", "source.py", "spec.json"]
     assert json.loads((folder / "spec.json").read_text())["out"] == ["OA", "OB", "END"]
     assert capsys.readouterr().out.startswith("registered copy: stack 1 has 1 ReLU units and 2 nonzero weights, stack 2 has 4")
     assert "copy" in mf.SPECS
@@ -151,8 +151,9 @@ def test_test_machine_after_a_restart_rebuilds_the_machine_from_its_folder(api, 
     again = wk.MachineAPI(tok, tmp_path / "work")
     report = again.test_machine("copy", ["a x"])
     assert [(r["output"], r["expected"], r["ok"]) for r in report] == [("a z", None, True)]
-    assert repr(report) == ("test_machine('copy'): 1 cases, 0 errors; no reference to compare with (the kernel restarted since it "
-                            "was registered: register it again)\n  'a x' -> 'a z'")
+    assert repr(report) == ("test_machine('copy'): 1 cases, 0 errors; no reference in memory (the kernel restarted since it was "
+                            "registered): call test_machine(name) with no cases to compare with the saved cases, or register it again\n"
+                            "  'a x' -> 'a z'")
 
 
 def test_test_machine_refuses_an_unknown_machine(api):
@@ -219,3 +220,62 @@ def test_record_cells_appends_every_cell_the_kernel_runs():
     assert main._run("x = 1", {}) == "ran x = 1"
     assert main._run("y = 2", {}) == "ran y = 2"
     assert cells == ran == ["x = 1", "y = 2"]
+
+
+# --- cases ---------------------------------------------------------------------------------------------------------
+CASES = ["a x", "b x", "c a x", "c x", "x", "a"]
+
+
+def test_register_machine_saves_the_cases_with_the_reference_outputs(api, tmp_path, capsys):
+    api.register_machine("copy", COPY_SPEC, copy_ref, CASES)
+    saved = json.loads((tmp_path / "work" / "machines" / "copy" / "cases.json").read_text())
+    assert saved == [{"context": "a x", "expected": "a z"}, {"context": "b x", "expected": "b z"}, {"context": "c a x", "expected": "a z"},
+                     {"context": "c x", "expected": ""}, {"context": "x", "expected": ""}, {"context": "a", "expected": ""}]
+    out = capsys.readouterr().out.splitlines()
+    assert out[1] == ("cases: 6 (3 where it writes, 3 where it stays silent); verification needs at least 20 where it writes and 10 "
+                      "where it stays silent: pass more cases; the machine matches all of them")
+
+
+def test_register_machine_with_enough_cases_does_not_ask_for_more(api, capsys, monkeypatch):
+    monkeypatch.setattr(mf, "MIN_FIRING_CASES", 3)
+    monkeypatch.setattr(mf, "MIN_SILENT_CASES", 3)
+    api.register_machine("copy", COPY_SPEC, copy_ref, CASES)
+    assert capsys.readouterr().out.splitlines()[1] == "cases: 6 (3 where it writes, 3 where it stays silent); the machine matches all of them"
+
+
+def test_register_machine_shows_the_cases_the_machine_gets_wrong(api, capsys):
+    api.register_machine("copy", COPY_SPEC, copy_ref, ["a x", "a x a"])
+    out = capsys.readouterr().out.splitlines()
+    assert out[2:] == ["test_machine('copy'): 2 cases, 1 match the reference, 1 differ, 0 errors", "  DIFFERS 'a x a' -> 'z' (reference: '')"]
+
+
+def test_register_machine_without_cases_says_nothing_about_matches(api, capsys):
+    api.register_machine("copy", COPY_SPEC, copy_ref)
+    assert capsys.readouterr().out.splitlines()[1].startswith("cases: 0 (0 where it writes, 0 where it stays silent); verification needs")
+
+
+def test_register_machine_takes_a_single_case_text(api, tmp_path):
+    api.register_machine("copy", COPY_SPEC, copy_ref, "a x")
+    assert json.loads((tmp_path / "work" / "machines" / "copy" / "cases.json").read_text()) == [{"context": "a x", "expected": "a z"}]
+
+
+@pytest.mark.parametrize(("reference", "cases", "message"), [
+    (copy_ref, [1, 2], "cases must be a list of context texts"),
+    (copy_ref, 3, "cases must be a list of context texts"),
+    (lambda c: {}[c], ["a x"], "the reference raised KeyError: 'a x' on the case 'a x'"),
+    (lambda c: 7, ["a x"], "the reference must return a text"),
+])
+def test_register_machine_refuses_bad_cases_and_writes_nothing(api, tmp_path, reference, cases, message):
+    with pytest.raises(mf.MachineError, match=message):
+        api.register_machine("copy", COPY_SPEC, reference, cases)
+    assert not (tmp_path / "work" / "machines" / "copy").exists()
+
+
+def test_test_machine_with_no_cases_compares_with_the_saved_cases_even_after_a_restart(api, tok, tmp_path):
+    api.register_machine("copy", COPY_SPEC, lambda c: "a z" if c == "a x" else "", ["a x", "a x a", "c x"])
+    del mf.SPECS["copy"]
+    again = wk.MachineAPI(tok, tmp_path / "work")
+    report = again.test_machine("copy")
+    assert [(r["context"], r["output"], r["expected"], r["ok"]) for r in report] == [
+        ("a x", "a z", "a z", True), ("a x a", "z", "", False), ("c x", "", "", True)]
+    assert report.has_reference

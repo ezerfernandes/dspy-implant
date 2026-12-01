@@ -4,10 +4,13 @@ The writer's kernel writes one folder per machine, `<work>/machines/<name>/`:
 
 * `spec.json`: the spec without its build function (syms, out, key, K, W, text, description) plus size statistics;
 * `circuit.npz`: the two compiled ReLU stacks, as `micromachines.hdl.compile_net` returns them;
+* `cases.json`: the writer's test contexts and what its reference function says the machine writes after each one
+  (computed in the sandbox, so the host can check exactness without running the reference);
 * `source.py`: the writer's code that built the machine, kept for the record.
 
-The host reads these folders outside the sandbox. It loads data only (`load_machine` uses `np.load` without pickle and
-refuses links), so it never runs the writer's code: the machine is rebuilt from the compiled arrays.
+The host reads these folders outside the sandbox. It loads data only (`read_machine` uses `np.load` without pickle and
+refuses links, devices and oversized files), so it never runs the writer's code: the machine is rebuilt from the compiled
+arrays. Each file is read once, and the fingerprint covers exactly the bytes that were checked.
 
 `Simulator` runs a machine on token ids without the host. A machine's reader is exact on the host's vocabulary (it is
 checked on every row when the machine is attached), so a token's symbol flags are exactly the symbols whose text lists
@@ -18,16 +21,20 @@ This module must not import DSPy: the writer's kernel imports it.
 
 from __future__ import annotations
 
+import errno
+import hashlib
+import io
 import json
 import os
 import re
 import stat
+import zipfile
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-from dspy_wsp.edits import plain_file
 from micromachines import SPECS
 
 SPEC_FIELDS = ("syms", "out", "key", "K", "W", "text")
@@ -37,6 +44,11 @@ MAX_WINDOW = 4096
 LIBRARY = frozenset(SPECS)  # the micromachines library; writer-built machines are added to SPECS later
 DEFAULT_MAX_STEPS = 64
 REAL = "fiu"  # numpy dtype kinds a weight may have: float, signed and unsigned integer
+MAX_CASES = 5000
+MIN_FIRING_CASES = 20  # the verifier's defaults: cases where the machine writes, and where it stays silent
+MIN_SILENT_CASES = 10
+MAX_CONTEXT_CHARS = 20_000
+MAX_FILE_BYTES = 1 << 30  # a file the host reads from the work folder
 
 
 class MachineError(ValueError):
@@ -262,15 +274,29 @@ def _write(path: Path, write: Any) -> None:
     tmp.replace(path)
 
 
+def check_cases(cases: object) -> list[dict[str, str]]:
+    """Check a list of {"context": text, "expected": text} cases (cases.json) and return it."""
+    if not isinstance(cases, list) or len(cases) > MAX_CASES:
+        msg = f"cases must be a list of at most {MAX_CASES} cases"
+        raise MachineError(msg)
+    for case in cases:
+        if not (isinstance(case, dict) and set(case) == {"context", "expected"} and isinstance(case["context"], str)
+                and isinstance(case["expected"], str) and len(case["context"]) <= MAX_CONTEXT_CHARS and len(case["expected"]) <= MAX_CONTEXT_CHARS):
+            msg = f'each case must be {{"context": text, "expected": text}} with at most {MAX_CONTEXT_CHARS} characters each, not {case!r:.200}'
+            raise MachineError(msg)
+    return cases
+
+
 def save_machine(machines_dir: str | Path, name: str, data: Mapping[str, Any], stack1: Mapping[str, Any], stack2: Mapping[str, Any],
-                 source: str) -> Path:
-    """Write machine `name`'s folder: spec.json, circuit.npz and source.py. Returns the folder."""
+                 source: str, cases: list[dict[str, str]] | None = None) -> Path:
+    """Write machine `name`'s folder: spec.json, circuit.npz, cases.json and source.py. Returns the folder."""
     folder = machine_dir(machines_dir, name)
     folder.mkdir(parents=True, exist_ok=True)
     arrays = {**_flatten("stack1", stack1), **_flatten("stack2", stack2)}
     spec = {"name": name, **data, "stats": {"stack1": circuit_stats(stack1), "stack2": circuit_stats(stack2)}}
     _write(folder / "circuit.npz", lambda f: np.savez(f, **arrays))
     _write(folder / "spec.json", lambda f: f.write(json.dumps(spec, indent=1).encode()))
+    _write(folder / "cases.json", lambda f: f.write(json.dumps(check_cases(list(cases or [])), indent=0).encode()))
     _write(folder / "source.py", lambda f: f.write(source.encode()))
     return folder
 
@@ -283,34 +309,125 @@ def machine_names(machines_dir: str | Path) -> list[str]:
     return sorted(p.name for p in root.iterdir() if NAME.fullmatch(p.name) and p.name not in LIBRARY and _real_dir(p))
 
 
-def load_machine(machines_dir: str | Path, name: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """Read machine `name`'s folder as data: (spec data, stack 1, stack 2), all checked. Never runs the writer's code."""
-    folder = machine_dir(machines_dir, name)
-    if not _real_dir(folder):
-        msg = f"there is no machine named {name!r} in {machines_dir}"
-        raise MachineError(msg)
-    for f in ("spec.json", "circuit.npz"):
-        if not plain_file(folder / f):
-            msg = f"{name}/{f} is missing, or is a link rather than a file"
-            raise MachineError(msg)
+_OPEN = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)  # NONBLOCK: a FIFO must not hang the host
+
+
+def _open_dir(path: str | Path, label: str, dir_fd: int | None = None) -> int:
     try:
-        raw = json.loads((folder / "spec.json").read_text())
-    except ValueError as e:
-        msg = f"{name}/spec.json is not valid JSON: {e}"
+        return os.open(path, _OPEN | os.O_DIRECTORY, dir_fd=dir_fd)
+    except FileNotFoundError:
+        msg = f"there is no {label}"
         raise MachineError(msg) from None
-    if not isinstance(raw, dict) or raw.get("name") != name:
+    except OSError:  # ELOOP (a link) or ENOTDIR
+        msg = f"{label} is a link or a file, not a folder; machines must be files in the work folder itself"
+        raise MachineError(msg) from None
+
+
+def _read_files(machines_dir: str | Path, name: str, files: Sequence[str]) -> dict[str, bytes | None]:
+    """Read files of machine `name` without following links at any step (None for a missing file).
+
+    The folders are opened with O_NOFOLLOW and the files relative to them, so a link swapped in after a check is never
+    followed. A file must be a regular file with one name and at most MAX_FILE_BYTES.
+    """
+    out: dict[str, bytes | None] = {}
+    root = _open_dir(machines_dir, f"machines folder {machines_dir}")
+    try:
+        folder = _open_dir(name, f"machine named {name!r} in {machines_dir}", dir_fd=root)
+        try:
+            for f in files:
+                try:
+                    fd = os.open(f, _OPEN, dir_fd=folder)
+                except FileNotFoundError:
+                    out[f] = None
+                    continue
+                except OSError as e:
+                    msg = f"{name}/{f} is a link rather than a file" if e.errno == errno.ELOOP else f"{name}/{f} cannot be opened: {e}"
+                    raise MachineError(msg) from None
+                try:
+                    st = os.fstat(fd)
+                    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                        msg = f"{name}/{f} is a link or a special file rather than a plain file"
+                        raise MachineError(msg)
+                    if st.st_size > MAX_FILE_BYTES:
+                        msg = f"{name}/{f} has {st.st_size:,} bytes; the limit is {MAX_FILE_BYTES:,}"
+                        raise MachineError(msg)
+                    with os.fdopen(os.dup(fd), "rb") as fh:
+                        out[f] = fh.read(MAX_FILE_BYTES + 1)
+                finally:
+                    os.close(fd)
+        finally:
+            os.close(folder)
+    finally:
+        os.close(root)
+    return out
+
+
+def _json(raw: bytes, label: str) -> Any:
+    try:
+        return json.loads(raw)
+    except ValueError as e:
+        msg = f"{label} is not valid JSON: {e}"
+        raise MachineError(msg) from None
+
+
+def _npz_arrays(raw: bytes, label: str) -> dict[str, np.ndarray]:
+    """Return the arrays of an npz file's bytes, as plain arrays (no pickle).
+
+    The members must unpack to at most MAX_FILE_BYTES: a compressed npz under the file-size limit can unpack to far more.
+    zipfile never unpacks a member past its declared size, so checking the declared sizes bounds the memory used.
+    """
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            unpacked = sum(info.file_size for info in z.infolist())
+        if unpacked <= MAX_FILE_BYTES:
+            with np.load(io.BytesIO(raw), allow_pickle=False) as npz:
+                return {k: npz[k] for k in npz.files}
+    except (ValueError, OSError, EOFError, MemoryError, zipfile.BadZipFile) as e:  # MemoryError: a header claiming a huge shape
+        msg = f"{label} cannot be read as plain arrays: {e}"
+        raise MachineError(msg) from None
+    msg = f"{label} unpacks to {unpacked:,} bytes; the limit is {MAX_FILE_BYTES:,}"
+    raise MachineError(msg)
+
+
+@dataclass(frozen=True)
+class LoadedMachine:
+    """A machine folder read as data and checked. `fingerprint` hashes the bytes of spec.json, circuit.npz and cases.json."""
+
+    name: str
+    data: dict[str, Any]
+    stack1: dict[str, Any]
+    stack2: dict[str, Any]
+    cases: list[dict[str, str]]
+    fingerprint: str
+
+
+def read_machine(machines_dir: str | Path, name: str) -> LoadedMachine:
+    """Read machine `name`'s folder as data, all checked. Never runs the writer's code. A missing cases.json reads as no cases."""
+    machine_dir(machines_dir, name)
+    raw = _read_files(machines_dir, name, ("spec.json", "circuit.npz", "cases.json"))
+    for f in ("spec.json", "circuit.npz"):
+        if raw[f] is None:
+            msg = f"{name}/{f} is missing"
+            raise MachineError(msg)
+    spec = _json(raw["spec.json"], f"{name}/spec.json")
+    if not isinstance(spec, dict) or spec.get("name") != name:
         msg = f"{name}/spec.json does not describe machine {name!r}"
         raise MachineError(msg)
-    data = spec_data({k: v for k, v in raw.items() if k not in ("name", "stats")})
-    try:
-        with np.load(folder / "circuit.npz", allow_pickle=False) as npz:
-            arrays = {k: npz[k] for k in npz.files}
-    except ValueError as e:
-        msg = f"{name}/circuit.npz cannot be read as plain arrays: {e}"
-        raise MachineError(msg) from None
+    data = spec_data({k: v for k, v in spec.items() if k not in ("name", "stats")})
+    arrays = _npz_arrays(raw["circuit.npz"], f"{name}/circuit.npz")
     stack1, stack2 = _unflatten(arrays, "stack1"), _unflatten(arrays, "stack2")
     check_circuits(data, stack1, stack2)
-    return data, stack1, stack2
+    cases = [] if raw["cases.json"] is None else check_cases(_json(raw["cases.json"], f"{name}/cases.json"))
+    h = hashlib.sha256()
+    for f in ("spec.json", "circuit.npz", "cases.json"):
+        h.update(f.encode() + b"\0" + (raw[f] or b"") + b"\0")
+    return LoadedMachine(name, data, stack1, stack2, cases, h.hexdigest())
+
+
+def load_machine(machines_dir: str | Path, name: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Read machine `name`'s folder as data: (spec data, stack 1, stack 2), all checked. Never runs the writer's code."""
+    m = read_machine(machines_dir, name)
+    return m.data, m.stack1, m.stack2
 
 
 def install(name: str, data: Mapping[str, Any], stack1: Mapping[str, Any], stack2: Mapping[str, Any]) -> None:
