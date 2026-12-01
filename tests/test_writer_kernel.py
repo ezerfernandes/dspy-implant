@@ -279,3 +279,34 @@ def test_test_machine_with_no_cases_compares_with_the_saved_cases_even_after_a_r
     assert [(r["context"], r["output"], r["expected"], r["ok"]) for r in report] == [
         ("a x", "a z", "a z", True), ("a x a", "z", "", False), ("c x", "", "", True)]
     assert report.has_reference
+
+
+# --- the final choice ------------------------------------------------------------------------------------------------
+def test_choose_machines_writes_the_choice(api, tmp_path, capsys):
+    api.register_machine("copy", COPY_SPEC, copy_ref)
+    capsys.readouterr()
+    api.choose_machines(["copy", "copy"], instructions="Write the letter, then x.")
+    assert json.loads((tmp_path / "work" / wk.CHOICE).read_text()) == {"machines": ["copy"], "instructions": "Write the letter, then x."}
+    assert capsys.readouterr().out == "chosen: ['copy']; the host keeps those that passed verify and were not registered again since\n"
+    api.choose_machines([], instructions={"predict": "Be brief."})
+    assert json.loads((tmp_path / "work" / wk.CHOICE).read_text()) == {"machines": [], "instructions": {"predict": "Be brief."}}
+    assert capsys.readouterr().out.startswith("chosen: no machines;")
+
+
+@pytest.mark.parametrize(("names", "instructions", "message"), [
+    ("copy", None, "names must be a list"),
+    ([3], None, "names must be a list"),
+    (["absent"], None, r"no registered machine named \['absent'\]"),
+    (["copy"], 7, "instructions must be a text"),
+])
+def test_choose_machines_refuses_bad_choices(api, tmp_path, names, instructions, message):
+    api.register_machine("copy", COPY_SPEC, copy_ref)
+    with pytest.raises(mf.MachineError, match=message):
+        api.choose_machines(names, instructions)
+    assert not (tmp_path / "work" / wk.CHOICE).exists()
+
+
+def test_setup_exposes_choose_machines(tok, tmp_path):
+    ns, _ = wsp_namespace(tok, tmp_path / "work")
+    api = wk.setup(ns, {})
+    assert ns["choose_machines"].__self__ is api

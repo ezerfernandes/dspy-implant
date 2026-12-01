@@ -362,3 +362,64 @@ def test_a_writer_machine_in_the_best_configuration_is_frozen(setup):
     _, counted, result = run(tool, {"type": "generate", "problems": ["train_0"], "model": "best"})
     assert counted  # "best" still runs the verified version from SPECS
     assert result["implants"] == {"best": ["copy"]}
+
+
+# --- for the session: describe, state and restore ------------------------------------------------------------------------
+def test_describe_lists_registered_verified_and_changed_machines(setup):
+    tool, _, _, work = setup
+    assert tool.describe() == "registered: none\npassed verify (attachable): none"
+    save_copy(work)
+    save_copy(work, "other")
+    run(tool, {"type": "verify", "machine": "copy"})
+    run(tool, {"type": "verify", "machine": "other"})
+    save_copy(work, "other")  # registered again with the same bytes: still verified
+    assert tool.describe() == "registered: copy, other\npassed verify (attachable): copy, other"
+    mf.save_machine(work / "machines", "other", mf.spec_data(COPY_SPEC), *COPY_SPEC["build"](), "src", [{"context": "x", "expected": ""}])
+    assert tool.describe() == ("registered: copy, other\npassed verify (attachable): copy\n"
+                               "registered again (or unreadable) since they passed verify, so not attachable: other")
+
+
+def test_state_and_restore_bring_back_only_unchanged_verified_machines(setup, tmp_path):
+    tool, _, verifier, work = setup
+    save_copy(work)
+    save_copy(work, "other")
+    save_copy(work, "gone")
+    for name in ("copy", "other", "gone"):
+        run(tool, {"type": "verify", "machine": name})
+    state = json.loads(json.dumps(tool.state()))
+    assert set(state["verified"]) == {"copy", "other", "gone"}
+    mf.save_machine(work / "machines", "other", mf.spec_data(COPY_SPEC), *COPY_SPEC["build"](), "src", [{"context": "x", "expected": ""}])
+    import shutil
+
+    shutil.rmtree(work / "machines" / "gone")
+    state["verified"]["failed"] = {**state["verified"]["copy"], "passed": False}
+    for name in ("copy", "other", "gone"):
+        mf.SPECS.pop(name, None)
+    fresh = ImplantForwardTool(harness=tool.harness, best=tool.best, machines_dir=work / "machines", work_dir=work, verify=verifier)
+    fresh.restore(state)
+    assert list(fresh.verified) == ["copy"]
+    assert "copy" in mf.SPECS
+    assert fresh.verified["copy"].passed
+    assert fresh.verified_machine("copy").fingerprint == state["verified"]["copy"]["fingerprint"]
+    assert run(fresh, {"type": "generate", "problems": ["train_0"], "implants": ["copy"]})[1]
+    fresh.restore({})
+    assert list(fresh.verified) == ["copy"]
+
+
+def test_verdicts_are_restored_only_on_the_host_they_were_verified_on(setup, caplog):
+    tool, backend, verifier, work = setup
+    backend.host_key = "qwen@main:aaaa"
+    save_copy(work)
+    run(tool, {"type": "verify", "machine": "copy"})
+    state = json.loads(json.dumps(tool.state()))
+    assert state["host"] == "qwen@main:aaaa"
+    mf.SPECS.pop("copy")
+    backend.host_key = "qwen@main:bbbb"  # resumed with another dtype or revision: the reader, head and silence checks may not hold
+    fresh = ImplantForwardTool(harness=tool.harness, best=tool.best, machines_dir=work / "machines", work_dir=work, verify=verifier)
+    fresh.restore(state)
+    assert fresh.verified == {}
+    assert "copy" not in mf.SPECS
+    assert "verified on host qwen@main:aaaa, this is qwen@main:bbbb" in caplog.text
+    backend.host_key = "qwen@main:aaaa"
+    fresh.restore(state)
+    assert list(fresh.verified) == ["copy"]

@@ -9,7 +9,8 @@ weight-edit API (there are no weight edits here) with:
 * `register_machine(name, spec, reference, cases)`: check a machine, compile it, compute the expected output of each
   case with the reference, and write its folder to `WORK/machines/<name>/`;
 * `test_machine(name, cases)`: run a registered machine on texts or token ids, without the host, and compare it with its
-  reference.
+  reference;
+* `choose_machines(names, instructions=None)`: the writer's final choice, written to `WORK/choice.json`.
 
 This module must not import DSPy: it runs in the writer's kernel.
 """
@@ -17,6 +18,7 @@ This module must not import DSPy: it runs in the writer's kernel.
 from __future__ import annotations
 
 import contextlib
+import json
 import numbers
 import sys
 import warnings
@@ -30,6 +32,7 @@ READY = "dspy-implant machine API ready"
 # dspy-wsp's kernel API for weight edits: it does not apply to implants.
 WSP_NAMES = ("NAMES", "SHAPES", "load", "load_original", "save_edit", "drop_edit", "edited", "PRACTICE")
 SHOWN = 10  # rows a test report lists
+CHOICE = "choice.json"  # the writer's final choice, in WORK
 
 
 class TestReport(list):
@@ -222,6 +225,26 @@ class MachineAPI:
             rows.append({"context": context, "output": output, "expected": expected, "ok": ok, "error": error})
         return TestReport(name, rows, has_reference=has_reference)
 
+    def choose_machines(self, names: Sequence[str], instructions: str | Mapping[str, str] | None = None) -> None:
+        """Write the final choice to WORK/choice.json: the machines to keep, and the instructions that make the host trigger them.
+
+        The host keeps only the chosen machines that passed verify and were not registered again since.
+        """
+        if isinstance(names, str) or not isinstance(names, Sequence) or not all(isinstance(n, str) for n in names):
+            msg = "names must be a list of machine names (use [] to keep none)"
+            raise mf.MachineError(msg)
+        registered = mf.machine_names(self.machines_dir)
+        unknown = [n for n in names if n not in registered]
+        if unknown:
+            msg = f"no registered machine named {unknown}; registered: {registered or 'none'}"
+            raise mf.MachineError(msg)
+        if instructions is not None and not isinstance(instructions, (str, Mapping)):
+            msg = "instructions must be a text, a {predictor: text} dict, or None"
+            raise mf.MachineError(msg)
+        choice = {"machines": list(dict.fromkeys(names)), "instructions": dict(instructions) if isinstance(instructions, Mapping) else instructions}
+        (self.machines_dir.parent / CHOICE).write_text(json.dumps(choice, indent=1))
+        print(f"chosen: {choice['machines'] or 'no machines'}; the host keeps those that passed verify and were not registered again since")  # noqa: T201
+
 
 def setup(ns: dict[str, Any], cfg: Mapping[str, Any], cells: list[str] | None = None) -> MachineAPI:
     """Turn dspy-wsp's kernel namespace `ns` into the machine-building one, and print READY.
@@ -245,7 +268,7 @@ def setup(ns: dict[str, Any], cfg: Mapping[str, Any], cells: list[str] | None = 
     ns.update(
         micromachines=micromachines, hdl=hdl, Net=hdl.Net, Lin=hdl.Lin, lsum=hdl.lsum, compile_net=hdl.compile_net, ReLUNet=hdl.ReLUNet,
         SPECS={k: v for k, v in mf.SPECS.items() if k in mf.LIBRARY}, DESCRIPTION=DESCRIPTION, MACHINES=str(api.machines_dir),
-        embedding=api.embedding, register_machine=api.register_machine, test_machine=api.test_machine,
+        embedding=api.embedding, register_machine=api.register_machine, test_machine=api.test_machine, choose_machines=api.choose_machines,
     )
     print(READY)  # noqa: T201 (the host waits for it)
     return api

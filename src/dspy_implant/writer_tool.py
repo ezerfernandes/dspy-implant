@@ -339,3 +339,38 @@ class ImplantForwardTool:
             except mf.MachineError:
                 continue
         return out
+
+    def describe(self) -> str:
+        """Summarize the writer's machines for a handoff: registered, verified (attachable), and changed since verify."""
+        registered = mf.machine_names(self.machines_dir)
+        verified = self.verified_machines()
+        lines = [f"registered: {', '.join(registered) or 'none'}", f"passed verify (attachable): {', '.join(verified) or 'none'}"]
+        stale = [n for n in self.verified if n not in verified]
+        if stale:
+            lines.append(f"registered again (or unreadable) since they passed verify, so not attachable: {', '.join(stale)}")
+        return "\n".join(lines)
+
+    def state(self) -> dict:
+        """Return what `restore` needs after an interruption: the host and the verdicts of the machines that passed."""
+        return {"host": getattr(self.backend, "host_key", None), "verified": {name: verdict.to_dict() for name, verdict in self.verified.items()}}
+
+    def restore(self, state: dict) -> None:
+        """Mark again as verified the machines whose folders still hold exactly the bytes that passed, and install them.
+
+        A verdict holds only for the host it was checked on (reader, head and silence are host checks): resumed on another
+        host (another model, revision or dtype), nothing is restored and the machines must be verified again.
+        """
+        host = getattr(self.backend, "host_key", None)
+        if state.get("host") != host:
+            logger.warning("not restoring verified machines: they were verified on host %s, this is %s", state.get("host"), host)
+            return
+        for name, saved in (state.get("verified") or {}).items():
+            try:
+                m = mf.read_machine(self.machines_dir, name)
+            except mf.MachineError:
+                continue
+            if not saved.get("passed") or m.fingerprint != saved.get("fingerprint"):
+                continue
+            mf.install(name, m.data, m.stack1, m.stack2)
+            gates = [vf.Gate(g["name"], passed=g["passed"], detail=g["detail"], examples=list(g["examples"])) for g in saved["gates"]]
+            self.verified[name] = vf.Verdict(name, m.fingerprint, gates, m)

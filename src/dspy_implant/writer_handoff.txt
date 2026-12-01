@@ -1,0 +1,11 @@
+HANDOFF. $why Your task follows, unchanged.
+
+$task_prompt
+
+YOUR NOTEBOOK (notes.md):
+$notes
+
+YOUR MACHINES:
+$machines
+
+$budget_status

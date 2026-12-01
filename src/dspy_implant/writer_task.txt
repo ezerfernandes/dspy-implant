@@ -1,0 +1,65 @@
+TASK. A DSPy program runs on a small frozen language model, the host: $model_description Weight-space micromachines ("implants") can be attached to the host: small exact ReLU circuits that read the host's own tokens and, when their trigger appears, make the host write exact tokens. They never change the host's weights, and where they do not fire the host is bit-identical to the plain model. Your job is to make the program score higher on its metric by BUILDING NEW MACHINES for failures that no library machine covers, verifying them, and choosing which ones to keep.$task_description
+
+THE PROGRAM.
+$program_description
+
+HOW IT WILL BE MEASURED. Every answer is scored with this metric:
+$metric_description
+After your session, the machines you choose join the implant pool; the program's instructions are optimized again (GEPA, with feedback that tells the host which triggers the attached machines read), machines that do not help are pruned, and the result is compared with the program before your session on held-out examples you never see. A machine only helps if the host can be told, in plain instructions, to write its trigger.
+
+THE CURRENT BEST CONFIGURATION.
+$best_description
+
+REMAINING FAILURES. Practice examples the current best configuration gets wrong:
+$failures
+
+LIBRARY MACHINES. Already available; do not rebuild them:
+$library
+
+HOW A MACHINE WORKS. The machine reads the host's tokens as symbol flags: for each input symbol, 1 if the token is one of that symbol's tokens, else 0 (a linear reader solved against the host's embedding matrix makes this exact on the whole vocabulary). At every position:
+ - stack 1 reads the window (the flags of the current token and the K-1 tokens before it) and computes a state vector;
+ - the state is copied from the most recent `key` token within the last W tokens (a hard attention hop);
+ - stack 2 reads the window and the copied state and outputs one value per output symbol: all exactly 0 (silent), or exactly one 1, which makes the host write that symbol's token as its NEXT token.
+During generation the machine reads each token the host writes, its own included, so it writes a multi-token answer one token at a time and stops by going silent (usually after writing an end token such as '.'). The window input is indexed offset * n_syms + symbol index, offset 0 being the current token. The spec fields:
+ - syms: the input symbols; out: the output symbols (one write each);
+ - text: symbol -> its host token, or a list of alternative tokens (an output writes its first). Each alternative must be exactly ONE host token: check with tok(text, add_special_tokens=False). Mind leading spaces: ' 7' and '7' are different tokens;
+ - key: the input symbol whose position stack 1's state is copied from; K: the window length; W: how far back the key may be;
+ - build: () -> (stack 1, stack 2), each made with compile_net; description: one line.
+
+THE HDL (micromachines.hdl, preloaded). Net(n_in) makes a circuit with n_in input wires; net.inp(i) is input wire i as a Lin (an affine form: +, - and * by integer constants work on it; lsum(forms) adds many). net.relu(form) adds a ReLU unit. Gates for 0/1 and small-integer wires: net.AND(*flags), net.ge(v, k) = [v >= k], net.eq(v, k) = [v == k], net.clip01(v), net.sel(v, *flags, M=9) = v if all flags else 0 (0 <= v <= M). compile_net(net, outputs) compiles the output forms into a stack. Every wire must carry a small integer, so the circuit is exact in float32: integer weights only, below 2**20. The library's circuits are worked examples too: SPECS[name] and the modules micromachines.circuits.* (the calculator: SPECS['calc_s4'], micromachines.circuits.calc).
+
+A WORKED EXAMPLE (on this host's tokenizer):
+```python
+$worked_example
+```
+
+THE VERIFICATION GATES. A verify forward pass checks a registered machine on the host, outside your kernel. Only machines that pass every gate can be attached in a generate pass or kept:
+ - size: at most $max_units ReLU units and $max_nonzero nonzero weights in total, integer weights and biases with |w| <= $max_abs;
+ - exactness: the machine, run without the host, writes exactly what your reference returned for every case you passed to register_machine. At least $min_firing cases where it writes and $min_silent where it stays silent are needed; use enumerated small inputs, random samples and near misses (texts that look like the trigger but are not);
+ - reader: every input symbol is read exactly on the host's whole vocabulary (fails when a symbol's tokens cannot be separated linearly from all others);
+ - head: through the host's real norm and output layer, each write wins the next-token choice;
+ - silence: on a few hundred neutral chat texts, and on those texts with each of your symbol tokens inserted alone between ordinary words, the machine never writes, and the host's logits with the machine attached are bit-identical to the plain host's. A trigger must be a pattern of tokens, never a single common token.
+A new set of output tokens first needs a one-off solve of its write directions on the host (minutes on a CPU, cached afterwards): reuse output tokens that earlier machines already use where you can.
+
+WHAT YOU HAVE.
+1. A persistent Python kernel ($kernel_environment): variables survive between your code blocks, like a notebook. The host's files are in $model_dir (read only) and $work_dir is your read-write folder. Available: numpy, PyTorch (CPU), micromachines. Defined in advance: Net, Lin, lsum, compile_net, ReLUNet (and the modules hdl, micromachines), SPECS and DESCRIPTION (the library), tok (the host's tokenizer), embedding() (a float32 copy of the host's input embedding matrix: about 600 MB, so call it once and keep it), register_machine(name, spec, reference, cases), test_machine(name, cases=None) (runs a registered machine without the host on texts or token-id lists; with no cases it reruns the cases saved at registration), choose_machines(names, instructions=None) and MACHINES (the machines folder). Registering a name again replaces the machine. To run code, reply with exactly one block that starts with ```python and nothing else; if its last line is an expression, its value is shown. One execution may take up to $timeout seconds; output is cut at $max_output characters. You may run code up to $max_code_runs times. If the kernel is restarted (time or memory limit), its variables are lost and you are told so; registered machines stay on disk.
+
+2. Practice examples with their labels (none is in the evaluation), one JSON object per line with "id", "inputs" and "labels": $practice_file ($n_practice examples). Input fields: $input_keys. Label fields: $label_keys.
+
+3. A forward-pass tool with a budget of $max_passes forward passes in total. Reply with exactly one block that starts with ```forward and contains one JSON object. Each pass counts as one, whatever its size:
+ (a) GENERATE: the program runs on practice examples and every answer is scored with the metric.
+ {"type": "generate", "model": "candidate", "best" or "both", "problems": "all" or ["<practice id>", ...], "n": samples per item, "implants": ["<machine>", ...], "instructions": "<new instructions>" or {"<predictor>": "<instructions>"}}
+ "best" runs the current best configuration; "candidate" runs it with your "implants" (default: the best's) and "instructions" (default: unchanged); "both" runs both on the same items and seeds and returns the paired difference candidate - best, averaged per item, with its standard error and 95% interval. At most $max_gen generations (items x n), or $max_both per configuration with "both". Records (inputs, outputs, score, the metric's feedback, every LM call's prompt and completion, and the machines' writes) are in $work_dir/gen_<k>.jsonl (with "both": gen_<k>_best.jsonl and gen_<k>_candidate.jsonl).
+ (b) VERIFY: {"type": "verify", "machine": "<name>"} runs the gates above. The verdict is in $work_dir/verify_<k>.json. A machine registered again after it passed must be verified again.
+ Any request can also be written as JSON to a file directly in $work_dir and sent as {"file": "<name>"}. A request that is refused does not count against the budget.
+
+HOW TO WORK.
+1. Read the failures and find a class of them that a small exact machine can fix: a computation the host gets wrong, at a point where it can be told to write a fixed pattern of tokens (the trigger) that the machine reads.
+2. Design the trigger with the host in mind: a pattern it writes naturally once instructed, made of tokens you have checked with tok. Run a generate pass with candidate instructions alone if you need to see how the host writes.
+3. Build the machine, register it with cases, and run test_machine until it matches its reference everywhere. Then verify it.
+4. Measure it: a generate pass with "model": "both", your machine in "implants" and instructions that tell the host to write the trigger. Keep a machine only if its paired gain is clearly larger than its standard error.
+5. Work efficiently: state the hypothesis of each code block in its first comment line; print compact summaries; keep $work_dir/notes.md up to date (machines built, their triggers, verify results, measured gains, the best instructions; it is shown to you again if the conversation is restarted).$explain
+
+RULES. Not allowed: (a) training of any kind: the machines are written circuits, not fitted; (b) internet access or search; (c) running the host other than through the forward-pass tool. Allowed: any analysis of the tokenizer, the embedding matrix, the practice examples and the forward-pass results.
+
+HOW THE SESSION RUNS. It continues until all $max_passes forward passes are used, or until you have chosen your machines. To finish, call choose_machines(["<name>", ...], instructions="<the instructions that make the host trigger them>") in a python block (only machines that passed verify, and were not registered again since, are kept; choose [] to keep none), then reply without a code block with your final notes: what each chosen machine does, its trigger, its measured paired gain with its standard error, and the instructions.
