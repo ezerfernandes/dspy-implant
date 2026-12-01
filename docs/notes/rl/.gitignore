@@ -1,0 +1,3 @@
+# The spike's JSON results back docs/notes/rl-grpo-spike.md and are kept; logs (*.log, ignored repo-wide) and TRL's
+# scratch output folder are not.
+out/s2_trainer/

@@ -1,0 +1,22 @@
+{
+ "mode": "lora",
+ "lr": 2e-05,
+ "rows": 4,
+ "rss_after_load_gb": 3.2255897521972656,
+ "tokens": {
+  "prompt_padded": 266,
+  "completion_padded": 50,
+  "rows": 4
+ },
+ "trainable_params": 10092544,
+ "forward_s": 34.03704520799511,
+ "backward_s": 69.43802761900588,
+ "optimizer_s": 0.13281565099896397,
+ "rss_after_step_gb": 4.181575775146484,
+ "peak_rss_gb": 5.419708251953125,
+ "fingerprint_unchanged": true,
+ "reader_tokens_with_changed_flags": 0,
+ "head_margin_min_before": 14.41519546508789,
+ "head_margin_min_after": 14.41519546508789,
+ "head_margin_max_abs_change": 0.0
+}

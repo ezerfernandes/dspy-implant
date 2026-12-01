@@ -1,0 +1,586 @@
+{
+ "args": {
+  "steps": 3,
+  "prompts": 2,
+  "G": 4,
+  "max_new": 96,
+  "lr": 2e-05,
+  "rank": 16,
+  "n_eval": 8,
+  "seed": 0
+ },
+ "load_seconds": 11.946200963007868,
+ "rss_after_load_gb": 3.2895431518554688,
+ "eval_before": {
+  "n": 8,
+  "accuracy": 0.75,
+  "fired_share": 0.875,
+  "write_runs": 7,
+  "exact_runs": 7,
+  "checked_runs": 7,
+  "truncated": 0,
+  "seconds": 56.63179169999785,
+  "tokens": 323,
+  "tok_per_s": 5.7035101716552665,
+  "items": [
+   {
+    "question": "Calculate 90387 minus 872.",
+    "gold": "89515",
+    "completion": "[[ ## plan ## ]]\nWe compute 90387 - 872 = 89515\n\n[[ ## answer ## ]]\n89515\n\n[[ ## completed ## ]]",
+    "finish": "stop",
+    "score": 1.0,
+    "fired": true,
+    "runs": [
+     {
+      "offset": 19,
+      "written": "89515",
+      "expr": "90387 - 872 =",
+      "exact": true
+     }
+    ],
+    "tokens": 43
+   },
+   {
+    "question": "What do you get for 849 + 16547?",
+    "gold": "17396",
+    "completion": "[[ ## plan ## ]]  \nWe compute 849 + 16547 = 17396  \n\n[[ ## answer ## ]]  \n17396  \n\n[[ ## completed ## ]]",
+    "finish": "stop",
+    "score": 1.0,
+    "fired": true,
+    "runs": [
+     {
+      "offset": 20,
+      "written": "17396",
+      "expr": "849 + 16547 =",
+      "exact": true
+     }
+    ],
+    "tokens": 45
+   },
+   {
+    "question": "What is 8341 \u2212 176?",
+    "gold": "8165",
+    "completion": "[[ ## plan ## ]]\nWe compute 8341 \u2212 176 = 8165\n\n[[ ## answer ## ]]\n8165\n\n[[ ## completed ## ]]",
+    "finish": "stop",
+    "score": 1.0,
+    "fired": false,
+    "runs": [],
+    "tokens": 40
+   },
+   {
+    "question": "Compute 3636144 / 3987.",
+    "gold": "912",
+    "completion": "[[ ## plan ## ]]\nWe compute 3636144 / 3987 = 912.",
+    "finish": "stop",
+    "score": 0.0,
+    "fired": true,
+    "runs": [
+     {
+      "offset": 22,
+      "written": "912",
+      "expr": "3636144 / 3987 =",
+      "exact": true
+     }
+    ],
+    "tokens": 28
+   },
+   {
+    "question": "Compute 193844 / 644.",
+    "gold": "301",
+    "completion": "[[ ## plan ## ]]\nWe compute 193844 / 644 = 301. \n\n[[ ## answer ## ]]\n-301.",
+    "finish": "stop",
+    "score": 0.0,
+    "fired": true,
+    "runs": [
+     {
+      "offset": 20,
+      "written": "301",
+      "expr": "193844 / 644 =",
+      "exact": true
+     }
+    ],
+    "tokens": 37
+   },
+   {
+    "question": "Compute 1462 + 3040.",
+    "gold": "4502",
+    "completion": "[[ ## plan ## ]]\nWe compute 1462 + 3040 = 4502.\n\n[[ ## answer ## ]]\n4502.",
+    "finish": "stop",
+    "score": 1.0,
+    "fired": true,
+    "runs": [
+     {
+      "offset": 19,
+      "written": "4502",
+      "expr": "1462 + 3040 =",
+      "exact": true
+     }
+    ],
+    "tokens": 36
+   },
+   {
+    "question": "How much is 9662 plus 6530?",
+    "gold": "16192",
+    "completion": "[[ ## plan ## ]]  \nWe compute 9662 + 6530 = 16192\n\n[[ ## answer ## ]]  \n16192\n\n[[ ## completed ## ]]",
+    "finish": "stop",
+    "score": 1.0,
+    "fired": true,
+    "runs": [
+     {
+      "offset": 20,
+      "written": "16192",
+      "expr": "9662 + 6530 =",
+      "exact": true
+     }
+    ],
+    "tokens": 45
+   },
+   {
+    "question": "How much is 71010 \u00d7 191?",
+    "gold": "13562910",
+    "completion": "[[ ## plan ## ]]\nWe compute 71010 \u00d7 191 = 13562910\n\n[[ ## answer ## ]]\n13562910\n\n[[ ## completed ## ]]",
+    "finish": "stop",
+    "score": 1.0,
+    "fired": true,
+    "runs": [
+     {
+      "offset": 19,
+      "written": "13562910",
+      "expr": "71010 \u00d7 191 =",
+      "exact": true
+     }
+    ],
+    "tokens": 49
+   }
+  ]
+ },
+ "trainable_params": 10092544,
+ "implants_still_hooked": [
+  "calc_s4"
+ ],
+ "train_seconds": 802.4440977810009,
+ "generate_passes": 186,
+ "steps": [
+  {
+   "step": 1,
+   "generate_s": 69.74305287000607,
+   "train_s": 130.46782175100816,
+   "total_s": 200.21087462101423,
+   "rss_gb": 4.171356201171875,
+   "reward": 0.5,
+   "reward_std": 0.5345224738121033,
+   "loss": 0.0,
+   "grad_norm": 0.0,
+   "completions/mean_length": 57.25,
+   "completions/clipped_ratio": 0.0,
+   "entropy": 0.30472615361213684,
+   "frac_reward_zero_std": 1.0
+  },
+  {
+   "step": 2,
+   "generate_s": 62.7836054579966,
+   "train_s": 204.7087494060106,
+   "total_s": 267.4923548640072,
+   "rss_gb": 4.171356201171875,
+   "reward": 0.625,
+   "reward_std": 0.5175491571426392,
+   "loss": 0.0046,
+   "grad_norm": 1.5106488466262817,
+   "completions/mean_length": 45.25,
+   "completions/clipped_ratio": 0.0,
+   "entropy": 0.11302518099546432,
+   "frac_reward_zero_std": 0.0
+  },
+  {
+   "step": 3,
+   "generate_s": 121.45233201600786,
+   "train_s": 212.98759579499892,
+   "total_s": 334.4399278110068,
+   "rss_gb": 4.171276092529297,
+   "reward": 1.0,
+   "reward_std": 0.0,
+   "loss": 0.0,
+   "grad_norm": 0.0,
+   "completions/mean_length": 48.125,
+   "completions/clipped_ratio": 0.0,
+   "entropy": 0.08937109261751175,
+   "frac_reward_zero_std": 1.0
+  }
+ ],
+ "trl_logs": [
+  {
+   "loss": 0.0,
+   "grad_norm": 0.0,
+   "learning_rate": 2e-05,
+   "num_tokens": 2570.0,
+   "completions/mean_length": 57.25,
+   "completions/min_length": 42.0,
+   "completions/max_length": 77.0,
+   "completions/clipped_ratio": 0.0,
+   "completions/mean_terminated_length": 57.25,
+   "completions/min_terminated_length": 42.0,
+   "completions/max_terminated_length": 77.0,
+   "rewards/reward/mean": 0.5,
+   "rewards/reward/std": 0.5345224738121033,
+   "reward": 0.5,
+   "reward_std": 0.5345224738121033,
+   "frac_reward_zero_std": 1.0,
+   "entropy": 0.30472615361213684,
+   "clip_ratio/low_mean": 0.0,
+   "clip_ratio/high_mean": 0.0,
+   "clip_ratio/region_mean": 0.0,
+   "clip_ratio/low_min": 0.0,
+   "clip_ratio/high_max": 0.0,
+   "step_time": 200.132685331002,
+   "epoch": 0.3333333333333333
+  },
+  {
+   "loss": 0.0046,
+   "grad_norm": 1.5106488466262817,
+   "learning_rate": 2e-05,
+   "num_tokens": 5044.0,
+   "completions/mean_length": 45.25,
+   "completions/min_length": 38.0,
+   "completions/max_length": 50.0,
+   "completions/clipped_ratio": 0.0,
+   "completions/mean_terminated_length": 45.25,
+   "completions/min_terminated_length": 38.0,
+   "completions/max_terminated_length": 50.0,
+   "rewards/reward/mean": 0.625,
+   "rewards/reward/std": 0.5175491571426392,
+   "reward": 0.625,
+   "reward_std": 0.5175491571426392,
+   "frac_reward_zero_std": 0.0,
+   "entropy": 0.11302518099546432,
+   "clip_ratio/low_mean": 0.0,
+   "clip_ratio/high_mean": 0.0,
+   "clip_ratio/region_mean": 0.0,
+   "clip_ratio/low_min": 0.0,
+   "clip_ratio/high_max": 0.0,
+   "step_time": 267.38343610400625,
+   "epoch": 0.6666666666666666
+  },
+  {
+   "loss": 0.0,
+   "grad_norm": 0.0,
+   "learning_rate": 2e-05,
+   "num_tokens": 7537.0,
+   "completions/mean_length": 48.125,
+   "completions/min_length": 37.0,
+   "completions/max_length": 59.0,
+   "completions/clipped_ratio": 0.0,
+   "completions/mean_terminated_length": 48.125,
+   "completions/min_terminated_length": 37.0,
+   "completions/max_terminated_length": 59.0,
+   "rewards/reward/mean": 1.0,
+   "rewards/reward/std": 0.0,
+   "reward": 1.0,
+   "reward_std": 0.0,
+   "frac_reward_zero_std": 1.0,
+   "entropy": 0.08937109261751175,
+   "clip_ratio/low_mean": 0.0,
+   "clip_ratio/high_mean": 0.0,
+   "clip_ratio/region_mean": 0.0,
+   "clip_ratio/low_min": 0.0,
+   "clip_ratio/high_max": 0.0,
+   "step_time": 334.33565099100815,
+   "epoch": 1.0
+  },
+  {
+   "train_runtime": 802.1536,
+   "train_samples_per_second": 0.03,
+   "train_steps_per_second": 0.004,
+   "total_flos": 0.0,
+   "train_loss": 0.0015190971704820793,
+   "epoch": 1.0
+  }
+ ],
+ "rollouts": [
+  {
+   "question": "Calculate 873 * 733.",
+   "completion": "[[ ## plan ## ]]\nWe compute 873 * 733 = 639909\n\n[[ ## answer ## ]]\n639909\n\n[[ ## completed ## ]]",
+   "score": 1.0,
+   "writes": 8
+  },
+  {
+   "question": "Calculate 873 * 733.",
+   "completion": "[[ ## plan ## ]]\nWe compute 873 * 733 = 639909\n\n[[ ## answer ## ]]\n639909\n\n[[ ## completed ## ]]",
+   "score": 1.0,
+   "writes": 8
+  },
+  {
+   "question": "Calculate 873 * 733.",
+   "completion": "[[ ## plan ## ]]\nWe compute A op B = 873 * 733 = 639909.\n\n[[ ## answer ## ]]\n639909.",
+   "score": 1.0,
+   "writes": 8
+  },
+  {
+   "question": "Calculate 873 * 733.",
+   "completion": "[[ ## plan ## ]]  \nWe compute 873 * 733 = 639909\n\n[[ ## answer ## ]]  \n639909\n\n[[ ## completed ## ]]",
+   "score": 1.0,
+   "writes": 8
+  },
+  {
+   "question": "How much is 40788132 \u00f7 44143?",
+   "completion": "[[ ## plan ## ]]  \nWe compute A op B = 40788132 \u00f7 44143.  \n\n[[ ## answer ## ]]  \n40788132 \u00f7 44143 = 926.655806... (rounded result).  \n\n[[ ## completed ## ]]",
+   "score": 0.0,
+   "writes": 0
+  },
+  {
+   "question": "How much is 40788132 \u00f7 44143?",
+   "completion": "[[ ## plan ## ]]\nWe compute 40788132 \u00f7 44143 = 9236.36316244295\n\n[[ ## answer ## ]]\n-9236.36316244295\n\n[[ ## completed ## ]]",
+   "score": 0.0,
+   "writes": 0
+  },
+  {
+   "question": "How much is 40788132 \u00f7 44143?",
+   "completion": "[[ ## plan ## ]]  \nWe compute 40788132 \u00f7 44143 = 923.2353468468125\n\n[[ ## answer ## ]]  \n923.2353468468125\n\n[[ ## completed ## ]]",
+   "score": 0.0,
+   "writes": 0
+  },
+  {
+   "question": "How much is 40788132 \u00f7 44143?",
+   "completion": "[[ ## plan ## ]]\nWe compute A op B = 9240.00, where A is 40788132 and B is 44143.\n\n[[ ## answer ## ]]\n9240.00\n\n[[ ## completed ## ]]",
+   "score": 0.0,
+   "writes": 0
+  },
+  {
+   "question": "Calculate 847 times 970.",
+   "completion": "[[ ## plan ## ]]\nWe compute A op B = 847 * 970 = 821590\n\n[[ ## answer ## ]]\n821590",
+   "score": 1.0,
+   "writes": 8
+  },
+  {
+   "question": "Calculate 847 times 970.",
+   "completion": "[[ ## plan ## ]]\nWe compute 847 * 970 = 821590.\n\n[[ ## answer ## ]]\n-211590\n\n[[ ## completed ## ]]",
+   "score": 0.0,
+   "writes": 8
+  },
+  {
+   "question": "Calculate 847 times 970.",
+   "completion": "[[ ## plan ## ]]\nWe compute 847 * 970 = 821590.\n\n[[ ## answer ## ]]\n821590.",
+   "score": 1.0,
+   "writes": 8
+  },
+  {
+   "question": "Calculate 847 times 970.",
+   "completion": "[[ ## plan ## ]]\nWe compute 847 * 970 = 821590\n\n[[ ## answer ## ]]\n821590\n\n[[ ## completed ## ]]",
+   "score": 1.0,
+   "writes": 8
+  },
+  {
+   "question": "What do you get for 15592288 / 1663?",
+   "completion": "[[ ## plan ## ]]  \nWe compute 15592288 / 1663 = 9376.  \n\n[[ ## answer ## ]]  \n-9376  \n\n[[ ## completed ## ]]",
+   "score": 0.0,
+   "writes": 7
+  },
+  {
+   "question": "What do you get for 15592288 / 1663?",
+   "completion": "[[ ## plan ## ]]\nWe compute A op B = 15592288 / 1663 = 9376\n\n[[ ## answer ## ]]\n-9376\n\n[[ ## completed ## ]]",
+   "score": 0.0,
+   "writes": 6
+  },
+  {
+   "question": "What do you get for 15592288 / 1663?",
+   "completion": "[[ ## plan ## ]]  \nWe compute 15592288 / 1663 = 9376.  \n\n[[ ## answer ## ]]  \n9376.  \n\n[[ ## completed ## ]]\u0631\u0639",
+   "score": 1.0,
+   "writes": 7
+  },
+  {
+   "question": "What do you get for 15592288 / 1663?",
+   "completion": "[[ ## plan ## ]]\nWe compute 15592288 / 1663 = 9376. \n\n[[ ## answer ## ]]\n9376 \n\n[[ ## completed ## ]]",
+   "score": 1.0,
+   "writes": 7
+  },
+  {
+   "question": "How much is 6866 * 38631?",
+   "completion": "[[ ## plan ## ]]\nWe compute 6866 * 38631 = 265240446\n\n[[ ## answer ## ]]\n265240446\n\n[[ ## completed ## ]]",
+   "score": 1.0,
+   "writes": 11
+  },
+  {
+   "question": "How much is 6866 * 38631?",
+   "completion": "[[ ## plan ## ]]  \nWe compute A op B = 6866 * 38631 = 265240446.  \n\n[[ ## answer ## ]]  \n265240446  \n\n[[ ## completed ## ]]",
+   "score": 1.0,
+   "writes": 12
+  },
+  {
+   "question": "How much is 6866 * 38631?",
+   "completion": "[[ ## plan ## ]]  \nWe compute 6866 * 38631 = 265240446\n\n[[ ## answer ## ]]  \n265240446\n\n[[ ## completed ## ]]",
+   "score": 1.0,
+   "writes": 11
+  },
+  {
+   "question": "How much is 6866 * 38631?",
+   "completion": "[[ ## plan ## ]]\nWe compute 6866 * 38631 = 265240446\n\n[[ ## answer ## ]]\n265240446\n\n[[ ## completed ## ]]",
+   "score": 1.0,
+   "writes": 11
+  },
+  {
+   "question": "How much is 8113 plus 4350?",
+   "completion": "[[ ## plan ## ]]  \nWe compute 8113 + 4350 = 12463  \n\n[[ ## answer ## ]]  \n12463  \n\n[[ ## completed ## ]]",
+   "score": 1.0,
+   "writes": 7
+  },
+  {
+   "question": "How much is 8113 plus 4350?",
+   "completion": "[[ ## plan ## ]]  \nWe compute 8113 plus 4350 = 12463\n\n[[ ## answer ## ]]  \n12463\n\n[[ ## completed ## ]]",
+   "score": 1.0,
+   "writes": 0
+  },
+  {
+   "question": "How much is 8113 plus 4350?",
+   "completion": "[[ ## plan ## ]]\nWe compute 8113 + 4350 = 12463\n\n[[ ## answer ## ]]\n12463",
+   "score": 1.0,
+   "writes": 7
+  },
+  {
+   "question": "How much is 8113 plus 4350?",
+   "completion": "[[ ## plan ## ]]\nWe compute A + B = 8113 + 4350 = 12463\n\n[[ ## answer ## ]]\n12463",
+   "score": 1.0,
+   "writes": 7
+  }
+ ],
+ "rollout_fired_share": 0.7916666666666666,
+ "rollout_reward_mean": 0.7083333333333334,
+ "eval_after": {
+  "n": 8,
+  "accuracy": 0.875,
+  "fired_share": 0.75,
+  "write_runs": 6,
+  "exact_runs": 6,
+  "checked_runs": 6,
+  "truncated": 0,
+  "seconds": 102.32268349199148,
+  "tokens": 303,
+  "tok_per_s": 2.961220226634449,
+  "items": [
+   {
+    "question": "Calculate 90387 minus 872.",
+    "gold": "89515",
+    "completion": "[[ ## plan ## ]]\nWe compute 90387 minus 872 = 89515\n\n[[ ## answer ## ]]\n89515",
+    "finish": "stop",
+    "score": 1.0,
+    "fired": false,
+    "runs": [],
+    "tokens": 37
+   },
+   {
+    "question": "What do you get for 849 + 16547?",
+    "gold": "17396",
+    "completion": "[[ ## plan ## ]]  \nWe compute 849 + 16547 = 17396  \n\n[[ ## answer ## ]]  \n17396  \n\n[[ ## completed ## ]]",
+    "finish": "stop",
+    "score": 1.0,
+    "fired": true,
+    "runs": [
+     {
+      "offset": 20,
+      "written": "17396",
+      "expr": "849 + 16547 =",
+      "exact": true
+     }
+    ],
+    "tokens": 45
+   },
+   {
+    "question": "What is 8341 \u2212 176?",
+    "gold": "8165",
+    "completion": "[[ ## plan ## ]]\nWe compute 8341 \u2212 176 = 8165\n\n[[ ## answer ## ]]\n8165",
+    "finish": "stop",
+    "score": 1.0,
+    "fired": false,
+    "runs": [],
+    "tokens": 34
+   },
+   {
+    "question": "Compute 3636144 / 3987.",
+    "gold": "912",
+    "completion": "[[ ## plan ## ]]\nWe compute 3636144 / 3987 = 912.",
+    "finish": "stop",
+    "score": 0.0,
+    "fired": true,
+    "runs": [
+     {
+      "offset": 22,
+      "written": "912",
+      "expr": "3636144 / 3987 =",
+      "exact": true
+     }
+    ],
+    "tokens": 28
+   },
+   {
+    "question": "Compute 193844 / 644.",
+    "gold": "301",
+    "completion": "[[ ## plan ## ]]\nWe compute 193844 / 644 = 301. \n\n[[ ## answer ## ]]\n301.",
+    "finish": "stop",
+    "score": 1.0,
+    "fired": true,
+    "runs": [
+     {
+      "offset": 20,
+      "written": "301",
+      "expr": "193844 / 644 =",
+      "exact": true
+     }
+    ],
+    "tokens": 36
+   },
+   {
+    "question": "Compute 1462 + 3040.",
+    "gold": "4502",
+    "completion": "[[ ## plan ## ]]\nWe compute 1462 + 3040 = 4502\n\n[[ ## answer ## ]]\n4502",
+    "finish": "stop",
+    "score": 1.0,
+    "fired": true,
+    "runs": [
+     {
+      "offset": 19,
+      "written": "4502",
+      "expr": "1462 + 3040 =",
+      "exact": true
+     }
+    ],
+    "tokens": 35
+   },
+   {
+    "question": "How much is 9662 plus 6530?",
+    "gold": "16192",
+    "completion": "[[ ## plan ## ]]  \nWe compute 9662 + 6530 = 16192\n\n[[ ## answer ## ]]  \n16192\n\n[[ ## completed ## ]]",
+    "finish": "stop",
+    "score": 1.0,
+    "fired": true,
+    "runs": [
+     {
+      "offset": 20,
+      "written": "16192",
+      "expr": "9662 + 6530 =",
+      "exact": true
+     }
+    ],
+    "tokens": 45
+   },
+   {
+    "question": "How much is 71010 \u00d7 191?",
+    "gold": "13562910",
+    "completion": "[[ ## plan ## ]]\nWe compute 71010 \u00d7 191 = 13562910\n\n[[ ## answer ## ]]\n13562910",
+    "finish": "stop",
+    "score": 1.0,
+    "fired": true,
+    "runs": [
+     {
+      "offset": 19,
+      "written": "13562910",
+      "expr": "71010 \u00d7 191 =",
+      "exact": true
+     }
+    ],
+    "tokens": 43
+   }
+  ]
+ },
+ "fingerprint_unchanged_with_lora": true,
+ "lora_delta_norm": 0.061747319996356964,
+ "peak_rss_gb": 7.088478088378906,
+ "torch_threads": 8
+}

@@ -1,0 +1,296 @@
+{
+ "rows": 4,
+ "max_new": 64,
+ "questions": [
+  "What do you get for 1663 \u2212 9376?",
+  "How much is 6866 + 38631?",
+  "Calculate 873 + 733.",
+  "Calculate 847 plus 970."
+ ],
+ "c_prompt_matches_program": true,
+ "c_trl_tokenization_matches": true,
+ "prompt_tokens": [
+  265,
+  264,
+  259,
+  259
+ ],
+ "a_ref_seconds": 29.240580336001585,
+ "a_mask_aware": {
+  "seconds": 28.63788235600805,
+  "tokens": 159,
+  "same_text_as_generate_batch": [
+   true,
+   true,
+   true,
+   true
+  ],
+  "same_writes_as_generate_batch": [
+   true,
+   true,
+   true,
+   true
+  ],
+  "writes_per_row": [
+   0,
+   8,
+   6,
+   6
+  ]
+ },
+ "a_raw": {
+  "seconds": 29.621603455991135,
+  "tokens": 159,
+  "same_text_as_generate_batch": [
+   true,
+   true,
+   true,
+   true
+  ],
+  "same_writes_as_generate_batch": [
+   true,
+   true,
+   true,
+   true
+  ],
+  "writes_per_row": [
+   0,
+   8,
+   6,
+   6
+  ]
+ },
+ "a_ref_writes_per_row": [
+  0,
+  8,
+  6,
+  6
+ ],
+ "a_ref_completions": [
+  "[[ ## plan ## ]]\nWe compute 1663 \u2212 9376 = 770\n\n[[ ## answer ## ]]\n770\n\n[[ ## completed ## ]]",
+  "[[ ## plan ## ]]  \nWe compute 6866 + 38631 = 45497.  \n\n[[ ## answer ## ]]  \n45497.  \n\n[[ ## completed ## ]]",
+  "[[ ## plan ## ]]\nWe compute 873 + 733 = 1606\n\n[[ ## answer ## ]]\n1606\n\n[[ ## completed ## ]]",
+  "[[ ## plan ## ]]\nWe compute 847 + 970 = 1817\n\n[[ ## answer ## ]]\n1817"
+ ],
+ "b_forward_seconds_mask_aware": 15.754005206996226,
+ "b_forward_seconds_raw": 17.235590427997522,
+ "b_forced_writes": {
+  "n": 16,
+  "logp_on_min": -5.771888140770898e-07,
+  "logp_off_mean": -0.3301024666400707,
+  "logp_off_min": -5.268739223480225
+ },
+ "b_veto_writes": {
+  "n": 4,
+  "logp_on": [
+   -0.4426712095737457,
+   -0.08876493573188782,
+   -0.5818596482276917,
+   -0.28271639347076416
+  ],
+  "logp_off": [
+   -0.3891640603542328,
+   -0.11983843147754669,
+   -0.573428750038147,
+   -0.2752408981323242
+  ]
+ },
+ "b_rows": [
+  {
+   "completion_tokens": 39,
+   "fired_positions": 0,
+   "logp_fired_on_min": null,
+   "logp_fired_off_mean": null,
+   "logp_fired_off_min": null,
+   "max_abs_diff_unfired_on_vs_off": 0.0,
+   "max_abs_diff_on_vs_raw": 0.0,
+   "max_abs_diff_padded_vs_unpadded": 2.5153160095214844e-05,
+   "fired_on_vs_unpadded": true,
+   "writes": []
+  },
+  {
+   "completion_tokens": 48,
+   "fired_positions": 8,
+   "logp_fired_on_min": -0.4426712095737457,
+   "logp_fired_off_mean": -0.7231786333402397,
+   "logp_fired_off_min": -5.268739223480225,
+   "max_abs_diff_unfired_on_vs_off": 0.0,
+   "max_abs_diff_on_vs_raw": 0.0,
+   "max_abs_diff_padded_vs_unpadded": 2.7358531951904297e-05,
+   "fired_on_vs_unpadded": false,
+   "writes": [
+    {
+     "offset": 21,
+     "symbol": "OS",
+     "token": " ",
+     "logp_on": -1.6453538184690863e-11,
+     "logp_off": -0.005988419521600008
+    },
+    {
+     "offset": 22,
+     "symbol": "4",
+     "token": "4",
+     "logp_on": -2.2173048819240648e-07,
+     "logp_off": -0.0002757266047410667
+    },
+    {
+     "offset": 23,
+     "symbol": "5",
+     "token": "5",
+     "logp_on": -1.246563385848276e-07,
+     "logp_off": -2.4540689992136322e-05
+    },
+    {
+     "offset": 24,
+     "symbol": "4",
+     "token": "4",
+     "logp_on": -2.2288571699391468e-07,
+     "logp_off": -5.268739223480225
+    },
+    {
+     "offset": 25,
+     "symbol": "9",
+     "token": "9",
+     "logp_on": -1.3235839446679165e-07,
+     "logp_off": -0.0012407207395881414
+    },
+    {
+     "offset": 26,
+     "symbol": "7",
+     "token": "7",
+     "logp_on": -5.117262347198448e-08,
+     "logp_off": -0.00015794385399203748
+    },
+    {
+     "offset": 27,
+     "symbol": "OE",
+     "token": ".",
+     "logp_on": -0.4426712095737457,
+     "logp_off": -0.3891640603542328
+    },
+    {
+     "offset": 28,
+     "symbol": "OE",
+     "token": "  \n\n",
+     "logp_on": -0.08876493573188782,
+     "logp_off": -0.11983843147754669
+    }
+   ]
+  },
+  {
+   "completion_tokens": 39,
+   "fired_positions": 6,
+   "logp_fired_on_min": -0.5818596482276917,
+   "logp_fired_off_mean": -0.09588838608973067,
+   "logp_fired_off_min": -0.573428750038147,
+   "max_abs_diff_unfired_on_vs_off": 0.0,
+   "max_abs_diff_on_vs_raw": 0.0,
+   "max_abs_diff_padded_vs_unpadded": 6.064772605895996e-06,
+   "fired_on_vs_unpadded": false,
+   "writes": [
+    {
+     "offset": 17,
+     "symbol": "OS",
+     "token": " ",
+     "logp_on": -1.637127065856614e-11,
+     "logp_off": -0.001395435188896954
+    },
+    {
+     "offset": 18,
+     "symbol": "1",
+     "token": "1",
+     "logp_on": -5.771888140770898e-07,
+     "logp_off": -0.0002444669953547418
+    },
+    {
+     "offset": 19,
+     "symbol": "6",
+     "token": "6",
+     "logp_on": -1.2081714828582335e-07,
+     "logp_off": -0.0002294453006470576
+    },
+    {
+     "offset": 20,
+     "symbol": "0",
+     "token": "0",
+     "logp_on": -1.1148257073045897e-07,
+     "logp_off": -3.5567609302233905e-06
+    },
+    {
+     "offset": 21,
+     "symbol": "6",
+     "token": "6",
+     "logp_on": -1.2152794681696832e-07,
+     "logp_off": -2.8662254408118315e-05
+    },
+    {
+     "offset": 22,
+     "symbol": "OE",
+     "token": "\n\n",
+     "logp_on": -0.5818596482276917,
+     "logp_off": -0.573428750038147
+    }
+   ]
+  },
+  {
+   "completion_tokens": 33,
+   "fired_positions": 6,
+   "logp_fired_on_min": -0.28271639347076416,
+   "logp_fired_off_mean": -0.04642537049718006,
+   "logp_fired_off_min": -0.2752408981323242,
+   "max_abs_diff_unfired_on_vs_off": 0.0,
+   "max_abs_diff_on_vs_raw": 0.0,
+   "max_abs_diff_padded_vs_unpadded": 1.3887882232666016e-05,
+   "fired_on_vs_unpadded": false,
+   "writes": [
+    {
+     "offset": 17,
+     "symbol": "OS",
+     "token": " ",
+     "logp_on": -1.64148885456461e-11,
+     "logp_off": -0.0030388771556317806
+    },
+    {
+     "offset": 18,
+     "symbol": "1",
+     "token": "1",
+     "logp_on": -5.756946279689146e-07,
+     "logp_off": -0.0001201253617182374
+    },
+    {
+     "offset": 19,
+     "symbol": "8",
+     "token": "8",
+     "logp_on": -1.1994162107953343e-08,
+     "logp_off": -0.00014449663285631686
+    },
+    {
+     "offset": 20,
+     "symbol": "1",
+     "token": "1",
+     "logp_on": -5.687559223588323e-07,
+     "logp_off": -5.797263384010876e-06
+    },
+    {
+     "offset": 21,
+     "symbol": "7",
+     "token": "7",
+     "logp_on": -5.129565394668134e-08,
+     "logp_off": -2.0284371657908196e-06
+    },
+    {
+     "offset": 22,
+     "symbol": "OE",
+     "token": "\n\n",
+     "logp_on": -0.28271639347076416,
+     "logp_off": -0.2752408981323242
+    }
+   ]
+  }
+ ],
+ "b_layout": {
+  "prompt_len_padded": 265,
+  "completion_len_padded": 48
+ },
+ "peak_rss_gb": 4.815765380859375
+}

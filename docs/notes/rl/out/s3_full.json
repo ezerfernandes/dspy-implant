@@ -1,0 +1,22 @@
+{
+ "mode": "full",
+ "lr": 1e-06,
+ "rows": 4,
+ "rss_after_load_gb": 3.2279396057128906,
+ "tokens": {
+  "prompt_padded": 266,
+  "completion_padded": 50,
+  "rows": 4
+ },
+ "trainable_params": 596049920,
+ "forward_s": 33.33366263798962,
+ "backward_s": 88.23663294801372,
+ "optimizer_s": 10.704105591998086,
+ "rss_after_step_gb": 10.096660614013672,
+ "peak_rss_gb": 11.206058502197266,
+ "fingerprint_unchanged": false,
+ "reader_tokens_with_changed_flags": 0,
+ "head_margin_min_before": 14.41519546508789,
+ "head_margin_min_after": 14.4146728515625,
+ "head_margin_max_abs_change": 0.000827789306640625
+}

@@ -1,0 +1,6 @@
+# Throwaway spike scripts for docs/notes/rl-grpo-spike.md, kept as they ran and not maintained, like docs/notes/spike
+# (which pyproject.toml excludes). Only the checks that catch real bugs stay on.
+extend = "../../../pyproject.toml"
+
+[lint]
+select = ["E9", "F", "B"]
