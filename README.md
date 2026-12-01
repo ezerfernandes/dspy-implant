@@ -190,9 +190,9 @@ implants kept: ['calc_s4']; writer: opencode-go/deepseek-v4.1-flash
 | date | 2026-11-30 |
 | machine | NVIDIA GeForce RTX 3080 Laptop GPU (8 GiB), driver 592.00 / CUDA 13.1, WSL2 Ubuntu 24.04, 16 CPU cores |
 | commit | `acf05b6` |
-| command | `uv run python examples/arithmetic.py --device cuda --batch-size 8 --machines calc_s4 --writer-model opencode-go/deepseek-v4.1-flash --run-dir implant_runs/arith-full-writer4` |
+| command | `OPENCODE_API_KEY=... uv run python examples/opencode_writer.py --device cuda --batch-size 8 --machines calc_s4 --writer-model opencode-go/deepseek-v4.1-flash --run-dir implant_runs/arith-full-writer4` |
 | student | Qwen/Qwen3-0.6B, fp32, greedy, `max_tokens=512` |
-| writer | DeepSeek V4.1 Flash through OpenCode Go (an OpenAI-compatible gateway; a ~120-line local dspy engine, not a DSPy provider) |
+| writer | DeepSeek V4.1 Flash through OpenCode Go (an OpenAI-compatible gateway; `examples/opencode_writer.py` is the dspy engine) |
 | sizes | 150 practice / 50 holdout / 300 hidden valset |
 | pool / kept | `calc_s4` / `calc_s4` (holdout 0.96 with it, 0.34 without it: contribution +0.68) |
 | GEPA | `max_metric_calls=800`; 821 used, 13 candidates, best holdout 0.96 |
@@ -200,6 +200,11 @@ implants kept: ['calc_s4']; writer: opencode-go/deepseek-v4.1-flash
 | CUDA tests | `DSPY_IMPLANT_TEST_DEVICE=cuda uv run pytest -q --run-slow tests/`: 186 passed, 6m44s, including `test_batching_slow` (batched greedy rows token-identical to one-at-a-time) |
 | wall time | 67 min (21:33–22:40 UTC); the writer made 17 calls, 19.6k input / 33.4k output tokens, $0.02 of list-price usage |
 | run folder | `implant_runs/arith-full-writer4` |
+
+`examples/opencode_writer.py` is the gateway runner this result used (committed after the run): it sends the user
+agent and `x-opencode-session` header the Go plan asks of non-OpenCode clients, and takes the token from
+`OPENCODE_API_KEY` (Console → Go → API key) or a file named by `OPENCODE_TOKEN_FILE`. Every other flag is
+`examples/arithmetic.py`'s.
 
 The instruction the compiled program runs, from `report.json` → `instructions.predict` (candidate 12 of 13, 1,998
 characters):
