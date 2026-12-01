@@ -11,7 +11,9 @@ example, reads `582 * 193 =` in the student's own text and makes the student wri
 does not fire it adds exactly zero, so the host stays bit-identical to the original model.
 
 v0.1 attaches implants from the library and optimizes the prompt with [GEPA](https://github.com/gepa-ai/gepa). A writer
-LM, a strong model, serves as GEPA's reflection LM. The host stays frozen.
+LM, a strong model, serves as GEPA's reflection LM. The host stays frozen. v0.2 lets that writer LM build a new machine
+when no library machine fits; v0.3 unfreezes the host for RL (`freeze_host=False`). The measured results for all three
+are under [Results](#results).
 
 ## Install
 
@@ -20,7 +22,8 @@ Linux, Python 3.12 and [uv](https://docs.astral.sh/uv/):
 ```bash
 git clone https://github.com/ezerfernandes/dspy-implant.git
 cd dspy-implant
-uv sync --extra dev
+uv sync --extra dev              # v0.1 and v0.2 (the writer phase needs bubblewrap at run time)
+uv sync --extra dev --extra rl   # v0.3, which adds peft for LoRA
 ```
 
 The pins are `dspy-wsp==0.2.0` (which brings `dspy>=3.5,<3.6` and `gepa`), `micromachines` at commit `ce65d7f`,
@@ -185,15 +188,21 @@ their writes add, so at most one per family can be attached.
 `dspy_implant.trigger_text(name)` gives what the student must write to make a machine fire. The spike notes
 (`docs/notes/spike-qwen3-chat.md`) explain the defaults and the trigger formats.
 
+A writer LM can also build a machine (v0.2): `ImplantOptimizer(..., allow_new_machines=True)` gives it a session after
+pruning to build one for the failures that remain, and a machine joins the pool only after the verifier passes it
+(exactness, silence, the reader on the whole vocabulary, the head's argmax and a size limit). The kernel is sandboxed
+(`sandbox="auto"` needs bubblewrap); `docs/notes/writer-gpu-run.md` is the real-writer runbook.
+
 ## Limits
 
 - **CPU speed.** Qwen3-0.6B decodes at about 3 tokens/s one sequence at a time on the dev CPU, and about 9 tokens/s when
   batched. CPU runs are smoke-sized; full runs need a GPU (`docs/gpu-run.md`). On a cold cache, `machines="all"` also
   solves write directions for every machine (about 10 minutes each on that CPU) and builds `logic_nat` (about 4
   minutes), which takes hours on a CPU. A GPU does it in minutes.
-- **RL on the host** (`freeze_host=False`, v0.3) is tested on CPU with a tiny model and single Qwen3-0.6B updates. Its
-  paired result on arithmetic needs a GPU run (`docs/rl-gpu-run.md`) and is not recorded yet.
-- **Library machines only.** A writer LM that builds new machines is planned for v0.2.
+- **RL on the host** (`freeze_host=False`, v0.3) needs the `rl` extra and a GPU for a real run; the 20-update paired
+  result is in Results. One arm took 53 min on an 8 GiB card.
+- **Writer-built machines** (v0.2) are sandboxed and verified, but the example task that uses one in a compiled program
+  (`.6`) is still pending; the smoke result is in Results.
 - **Bit-identity** (silent implants, batched vs one-at-a-time decoding) is verified on CPU in fp32, which is the host's
   default dtype here. On CPU it also needs `MKL_CBWR=COMPATIBLE` set before torch is imported, because the PyPI torch
   wheel's MKL is not bitwise reproducible between calls otherwise. The tests and `examples/arithmetic.py` set it; set it
@@ -308,6 +317,19 @@ Preliminary CPU runs, with the scripted writer and tiny sets, before the GPU run
 | multiplication only, 16/8/8, `calc_s4` (`tests/test_optimizer_slow.py`) | 8 | 0/8 → 8/8 | +1.00 [+1.00, +1.00] |
 | `examples/arithmetic.py --smoke`, mixed + − × ÷ | 8 | 0.625 → 0.875 | +0.25 [−0.07, +0.57] |
 
+### v0.2: a writer-built machine (2026-12-01)
+
+`docs/notes/writer-gpu-run.md`'s smoke. DeepSeek V4.1 Flash, given the weekday-arithmetic task and the practice items
+Qwen3-0.6B failed, wrote a new machine in the sandboxed kernel, registered it and passed every gate. `weekday_add` is
+36 ReLU units with 1,239 nonzero weights; it is exact on 66 cases (56 writes, 10 silent), reads every symbol exactly on
+the host's whole vocabulary, wins the host's argmax (worst margin 16.6), and writes nothing on 300 neutral texts plus 72
+with a symbol spliced in (14,863 tokens; logits bit-identical on 16). On the 16 practice items it scored 1.000 against
+0.0625 for the previous best: paired +0.9375, 95% CI [0.8150, 1.0600]. The session used 51 writer turns, 38 Python runs
+and 4 forward passes (33m42s, $0.19 of list price), and the machine travels with a compiled program as data.
+
+This is the smoke, not v0.2's headline: the example task where a compiled program uses a writer-built machine (`.6`) is
+still pending.
+
 ### v0.3: RL on the host (2026-12-01)
 
 `docs/rl-gpu-run.md`'s paired run. The same compile as v0.1 (baseline, `calc_s4`, GEPA, pruning), then Dr.GRPO with
@@ -356,6 +378,8 @@ points between seeds at 300 updates in the reference, so a second seed (`--seed 
 gain is.
 
 ## Development
+
+The RL tests need the `rl` extra: `uv sync --extra dev --extra rl`.
 
 ```bash
 uv run pytest -q                                                   # fast suite, no model download
