@@ -187,6 +187,8 @@ class MachineSession(Session):
 
     def _accept_final(self, notes: str) -> bool:
         """End the session on a reply without a block once the writer has chosen, the passes are used, or it was nudged enough."""
+        if not notes.strip() and self._read_choice() is None and self.budget.passes_left > 0:
+            return False  # an empty reply is not a final while the writer can still work (a reasoning model can exhaust its budget)
         if self.budget.passes_left > 0 and self._read_choice() is None and self._nudges < self.max_nudges:
             return False
         self.done, self.final_answer = True, notes
@@ -200,6 +202,10 @@ class MachineSession(Session):
         if parsed.kind == "final":
             b = self.budget
             self._nudges += 1
+            if not parsed.body.strip():
+                return (f"The session continues: your last reply was empty (the writer likely used its whole output budget on "
+                        f"reasoning). Reply again with an explanation and one ```python or ```forward block; if you are done, choose "
+                        f"your machines first ({b.passes_left} of {b.max_passes} forward passes left).")
             return (f"The session continues until you have chosen your machines or all {b.max_passes} forward passes are used "
                     f"({b.passes_left} left). {self._finish_hint()} Otherwise reply with one ```python or ```forward block.")
         if parsed.kind == "invalid":

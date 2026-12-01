@@ -381,10 +381,8 @@ def test_the_turn_cap_defaults_to_twice_the_passes_and_runs():
 
 
 
-def test_a_session_that_ended_with_an_empty_final_reply_stays_finished(tmp_path):
-    session, *_ = make_session(tmp_path, [""], max_nudges=0)
-    assert session.run() == ""
-    assert (tmp_path / "writer" / "final_answer.md").read_text() == ""
-    again, engine, *_ = make_session(tmp_path, ["more"], max_turns=50)
-    assert again.run(resume=True) == ""
-    assert engine.seen == []  # a higher cap does not re-open a session that the writer finished
+def test_an_empty_final_reply_is_retried_instead_of_finishing(tmp_path):
+    session, engine, *_ = make_session(tmp_path, [""], max_nudges=0, max_turns=2)
+    assert session.run() == "I am done."  # the fake writer's next reply; the empty turn did not finish the session
+    assert "your last reply was empty" in sent(engine)[1]
+    assert session.turn == 2

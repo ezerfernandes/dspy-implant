@@ -11,7 +11,8 @@ Usage:
     uv run python examples/opencode_writer.py --device cuda --batch-size 8 --machines calc_s4 --writer-model opencode-go/deepseek-v4.1-flash --run-dir implant_runs/arith-full-writer4
 
 `--writer-model` selects the Go model (the `opencode-go/` prefix is optional); every other argument is
-examples/arithmetic.py's own.
+examples/arithmetic.py's own. `OPENCODE_WRITER_MAX_TOKENS` sets the output budget (default 32,768; a reasoning
+writer can otherwise spend it all thinking and return an empty answer).
 """
 
 from __future__ import annotations
@@ -161,12 +162,17 @@ def _token() -> str:
 
 
 def make_writer(name: str | None = None) -> tuple[dspy.LM, str]:
-    """Return GEPA's writer LM (OpenCode Go) and the name the run records; `name` is a model id, optionally prefixed."""
+    """Return GEPA's writer LM (OpenCode Go) and the name the run records; `name` is a model id, optionally prefixed.
+
+    The output budget is `OPENCODE_WRITER_MAX_TOKENS` (default 32,768): a reasoning writer can spend the whole budget
+    thinking, and the default 8,192 left one session's final turn with no visible answer.
+    """
     import dspy
 
     model = (name or DEFAULT_MODEL).removeprefix("opencode-go/")
-    engine = OpenCodeWriter(model, _token(), usage_path=os.environ.get("OPENCODE_WRITER_USAGE"))
-    return dspy.LM(f"opencode/{model}", engine=engine, cache=False, temperature=0.0, max_tokens=8192), f"opencode-go/{model}"
+    max_tokens = int(os.environ.get("OPENCODE_WRITER_MAX_TOKENS", "32768"))
+    engine = OpenCodeWriter(model, _token(), max_tokens=max_tokens, usage_path=os.environ.get("OPENCODE_WRITER_USAGE"))
+    return dspy.LM(f"opencode/{model}", engine=engine, cache=False, temperature=0.0, max_tokens=max_tokens), f"opencode-go/{model}"
 
 
 def _arithmetic_example() -> ModuleType:

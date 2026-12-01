@@ -23,6 +23,8 @@ output tokens takes a one-off solve (minutes on a CPU, much less on a GPU), and 
 The writer's key goes in the environment:
 - OpenCode Go: `export OPENCODE_API_KEY=...`, or `OPENCODE_TOKEN_FILE=...`. `examples/opencode_writer.py` serves it.
 - Any provider DSPy supports, with its usual key, e.g. `ANTHROPIC_API_KEY`.
+- The OpenCode engine's output budget is `OPENCODE_WRITER_MAX_TOKENS` (default 32,768). At the old 8,192 a reasoning
+  writer spent the whole budget on reasoning and returned an empty final answer; the session now retries empty replies.
 
 ## 1. Real-writer smoke run of the machine-building session (bead `.4`, acceptance item 2)
 
