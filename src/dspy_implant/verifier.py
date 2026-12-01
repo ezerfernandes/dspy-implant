@@ -103,11 +103,16 @@ class Gate:
 
 @dataclass
 class Verdict:
-    """The verifier's result for one machine. It passes only if every gate in GATES ran and passed."""
+    """The verifier's result for one machine. It passes only if every gate in GATES ran and passed.
+
+    `machine` is the folder exactly as it was read and checked (None if it could not be read): what a passing verdict
+    installed in SPECS, and what should be saved, whatever the folder holds later.
+    """
 
     name: str
     fingerprint: str | None
     gates: list[Gate]
+    machine: mf.LoadedMachine | None = field(default=None, repr=False, compare=False)
 
     @property
     def passed(self) -> bool:
@@ -334,14 +339,15 @@ def verify_machine(machines_dir: str | Path, name: str, *, model: Any, tok: Any,
     try:
         gates = [_size(m, limits)]
         if not gates[0].passed:
-            return Verdict(name, m.fingerprint, [*gates, *(Gate(g, passed=False, detail="not run: the machine is over the size limits") for g in GATES[1:])])
+            not_run = [Gate(g, passed=False, detail="not run: the machine is over the size limits") for g in GATES[1:]]
+            return Verdict(name, m.fingerprint, [*gates, *not_run], m)
         gates.append(_exactness(m, tok, limits))
         linked, net = _link(m, model, tok, host_key=host_key, cache_dir=cache_dir, gain=gain)
         gates += linked
         if net is not None:
             corpus = list(texts) if texts is not None else neutral_texts(tok, chat_template_kwargs)
             gates.append(_silence(m, net, model, tok, corpus, limits))
-        verdict = Verdict(name, m.fingerprint, gates)
+        verdict = Verdict(name, m.fingerprint, gates, m)
         passed = verdict.passed
         return verdict
     finally:

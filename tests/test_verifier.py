@@ -75,6 +75,10 @@ def test_a_correct_toy_machine_passes_every_gate(host, machines):
     assert verdict.passed, verdict.summary()
     assert [g.name for g in verdict.gates] == list(vf.GATES)
     assert verdict.fingerprint == mf.read_machine(machines, "copy").fingerprint
+    assert verdict.machine.fingerprint == verdict.fingerprint
+    assert verdict.machine.data == mf.read_machine(machines, "copy").data
+    assert "machine" not in verdict.to_dict()
+    assert mf.SPECS["copy"]["key"] == verdict.machine.data["key"]
     assert verdict.gate("exactness").detail == "6 cases (3 where it writes, 3 where it stays silent); all match the reference"
     assert verdict.gate("size").detail == "5 ReLU units, 16 nonzero weights, largest |weight| 2"
     assert verdict.gate("head").detail.startswith("every write wins the host's argmax; worst margin ")
@@ -251,7 +255,7 @@ def test_weights_that_are_not_integers_fail_the_size_gate(host, machines):
 def test_a_missing_or_broken_folder_fails_without_a_fingerprint(host, machines):
     register(host, machines)
     verdict = verify(host, machines, name="other")
-    assert (verdict.passed, verdict.fingerprint) == (False, None)
+    assert (verdict.passed, verdict.fingerprint, verdict.machine) == (False, None, None)
     assert [g.name for g in verdict.gates] == ["files"]
     assert "no machine named 'other'" in verdict.gates[0].detail
     (machines / "copy" / "spec.json").write_text("{")

@@ -481,3 +481,44 @@ def test_read_refuses_a_truncated_npz(tmp_path):
     (folder / "circuit.npz").write_bytes((folder / "circuit.npz").read_bytes()[:50])
     with pytest.raises(mf.MachineError, match="cannot be read as plain arrays"):
         mf.read_machine(machines, "copy")
+
+
+# --- host-side files in the writer's folder ----------------------------------------------------------------------------
+def test_write_file_replaces_a_planted_link_instead_of_following_it(tmp_path):
+    folder, outside = tmp_path / "work", tmp_path / "outside.txt"
+    folder.mkdir()
+    outside.write_text("PRECIOUS")
+    (folder / "gen_1.jsonl").symlink_to(outside)
+    assert mf.write_file(folder, "gen_1.jsonl", b"rows\n") == folder / "gen_1.jsonl"
+    assert outside.read_text() == "PRECIOUS"
+    assert not (folder / "gen_1.jsonl").is_symlink()
+    assert (folder / "gen_1.jsonl").read_bytes() == b"rows\n"
+    mf.write_file(folder, "gen_1.jsonl", b"new\n")  # an existing file is replaced whole
+    assert (folder / "gen_1.jsonl").read_bytes() == b"new\n"
+    assert sorted(p.name for p in folder.iterdir()) == ["gen_1.jsonl"]  # no temp file left behind
+
+
+def test_write_file_leaves_no_temp_file_when_the_name_is_taken_by_a_folder(tmp_path):
+    (tmp_path / "taken").mkdir()
+    with pytest.raises(IsADirectoryError):
+        mf.write_file(tmp_path, "taken", b"x")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["taken"]
+
+
+def test_read_file_reads_plain_files_only(tmp_path):
+    (tmp_path / "req.json").write_text("{}")
+    (tmp_path / "secret").write_text("SECRET")
+    (tmp_path / "link.json").symlink_to(tmp_path / "secret")
+    assert mf.read_file(tmp_path, "req.json") == b"{}"
+    assert mf.read_file(tmp_path, "absent.json") is None
+    with pytest.raises(mf.MachineError, match=r"link\.json is a link rather than a file"):
+        mf.read_file(tmp_path, "link.json")
+    with pytest.raises(mf.MachineError, match="has 6 bytes; the limit is 5"):
+        mf.read_file(tmp_path, "secret", max_bytes=5)
+
+
+@pytest.mark.parametrize("name", ["../x", "a/b", "", ".", "..", "nul\0", 3, None])
+def test_host_side_files_must_be_named_directly_in_the_folder(tmp_path, name):
+    for call in (lambda: mf.read_file(tmp_path, name), lambda: mf.write_file(tmp_path, name, b"")):
+        with pytest.raises(mf.MachineError, match="must be the name of a file in the folder itself"):
+            call()

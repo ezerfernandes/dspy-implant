@@ -27,6 +27,7 @@ import io
 import json
 import os
 import re
+import secrets
 import stat
 import zipfile
 from collections.abc import Mapping, Sequence
@@ -323,6 +324,29 @@ def _open_dir(path: str | Path, label: str, dir_fd: int | None = None) -> int:
         raise MachineError(msg) from None
 
 
+def _read_at(dir_fd: int, name: str, label: str, max_bytes: int) -> bytes | None:
+    """Read the plain file `name` in the folder open as `dir_fd`, never through a link (None if it is missing)."""
+    try:
+        fd = os.open(name, _OPEN, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        msg = f"{label} is a link rather than a file" if e.errno == errno.ELOOP else f"{label} cannot be opened: {e}"
+        raise MachineError(msg) from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            msg = f"{label} is a link or a special file rather than a plain file"
+            raise MachineError(msg)
+        if st.st_size > max_bytes:
+            msg = f"{label} has {st.st_size:,} bytes; the limit is {max_bytes:,}"
+            raise MachineError(msg)
+        with os.fdopen(os.dup(fd), "rb") as fh:
+            return fh.read(max_bytes + 1)
+    finally:
+        os.close(fd)
+
+
 def _read_files(machines_dir: str | Path, name: str, files: Sequence[str]) -> dict[str, bytes | None]:
     """Read files of machine `name` without following links at any step (None for a missing file).
 
@@ -335,31 +359,59 @@ def _read_files(machines_dir: str | Path, name: str, files: Sequence[str]) -> di
         folder = _open_dir(name, f"machine named {name!r} in {machines_dir}", dir_fd=root)
         try:
             for f in files:
-                try:
-                    fd = os.open(f, _OPEN, dir_fd=folder)
-                except FileNotFoundError:
-                    out[f] = None
-                    continue
-                except OSError as e:
-                    msg = f"{name}/{f} is a link rather than a file" if e.errno == errno.ELOOP else f"{name}/{f} cannot be opened: {e}"
-                    raise MachineError(msg) from None
-                try:
-                    st = os.fstat(fd)
-                    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
-                        msg = f"{name}/{f} is a link or a special file rather than a plain file"
-                        raise MachineError(msg)
-                    if st.st_size > MAX_FILE_BYTES:
-                        msg = f"{name}/{f} has {st.st_size:,} bytes; the limit is {MAX_FILE_BYTES:,}"
-                        raise MachineError(msg)
-                    with os.fdopen(os.dup(fd), "rb") as fh:
-                        out[f] = fh.read(MAX_FILE_BYTES + 1)
-                finally:
-                    os.close(fd)
+                out[f] = _read_at(folder, f, f"{name}/{f}", MAX_FILE_BYTES)
         finally:
             os.close(folder)
     finally:
         os.close(root)
     return out
+
+
+# --- host-side files in a folder the writer can write ---------------------------------------------------------------
+_CREATE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+
+
+def _file_name(name: object) -> str:
+    if not isinstance(name, str) or not name or name in (".", "..") or "/" in name or "\0" in name:
+        msg = f"{name!r} must be the name of a file in the folder itself (no '/')"
+        raise MachineError(msg)
+    return name
+
+
+def read_file(folder: str | Path, name: str, *, max_bytes: int = MAX_FILE_BYTES) -> bytes | None:
+    """Read `folder/name` on the host, where the writer's sandboxed code can also write. None if it is missing.
+
+    The writer could plant a link there (to a secret, say), so the file is opened relative to the folder with O_NOFOLLOW
+    and must be a plain file with one name and at most `max_bytes`.
+    """
+    name = _file_name(name)
+    fd = _open_dir(folder, f"folder {folder}")
+    try:
+        return _read_at(fd, name, name, max_bytes)
+    finally:
+        os.close(fd)
+
+
+def write_file(folder: str | Path, name: str, data: bytes) -> Path:
+    """Write `folder/name` on the host, where the writer's sandboxed code can also write. Returns the path.
+
+    The writer could plant a link where the file will go (it can predict the name), so the bytes go to a new temp file
+    (O_EXCL, O_NOFOLLOW) that then replaces `name`: a rename replaces a link instead of following it.
+    """
+    name = _file_name(name)
+    fd = _open_dir(folder, f"folder {folder}")
+    try:
+        tmp = f".{name}.{secrets.token_hex(8)}.tmp"
+        with os.fdopen(os.open(tmp, _CREATE, 0o644, dir_fd=fd), "wb") as fh:
+            fh.write(data)
+        try:
+            os.replace(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
+        except OSError:
+            os.unlink(tmp, dir_fd=fd)
+            raise
+    finally:
+        os.close(fd)
+    return Path(folder) / name
 
 
 def _json(raw: bytes, label: str) -> Any:
