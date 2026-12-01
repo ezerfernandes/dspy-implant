@@ -308,6 +308,53 @@ Preliminary CPU runs, with the scripted writer and tiny sets, before the GPU run
 | multiplication only, 16/8/8, `calc_s4` (`tests/test_optimizer_slow.py`) | 8 | 0/8 → 8/8 | +1.00 [+1.00, +1.00] |
 | `examples/arithmetic.py --smoke`, mixed + − × ÷ | 8 | 0.625 → 0.875 | +0.25 [−0.07, +0.57] |
 
+### v0.3: RL on the host (2026-12-01)
+
+`docs/rl-gpu-run.md`'s paired run. The same compile as v0.1 (baseline, `calc_s4`, GEPA, pruning), then Dr.GRPO with
+LoRA on the practice set, twice from the same base host with the same prompt, data order and seeds: once with the
+calculator attached (`rl`) and once without it (`rl_alone`). Twenty updates per arm (the runbook allows choosing the
+count to fit the GPU; 20 × ~2.6 min), 32 prompts × G 8, up to 192 new tokens, LoRA r 16 on q/k/v/o/gate/up/down,
+lr 1e-5, no KL, scripted writer (no API calls).
+
+```
+valset scores: {"original": 0.483, "compiled": 0.943, "rl_alone": 0.503, "frozen_host": 0.740, "rl_implants_off": 0.437, "prompt_only": 0.400, "implants_only": 0.540}
+compiled (RL + implants) vs original: 0.483 -> 0.943, gain +0.460, 95% CI [+0.404, +0.516] (excludes 0); improved 138, worsened 0
+compiled (RL + implants) vs RL alone: 0.503 -> 0.943, gain +0.440, 95% CI [+0.384, +0.496] (excludes 0); improved 132, worsened 0
+```
+
+**v0.3's success criterion is met**: the second line's CI excludes 0 with a positive gain. RL is doing work of its
+own, not only the calculator: with the same scripted prompt, the frozen host scores 0.740 and the RL host 0.943, and
+the calculator fires on 94.3% of items against 76.7% for the frozen host. Within the `rl` arm the training reward rose
+from 0.613 to 0.922 and the fired share from 0.70 to 0.90; `rl_alone` rose from 0.273 to 0.488.
+
+| arm | valset | paired vs original (95% CI) |
+|---|---|---|
+| original: seed prompt, no implant | 0.483 | — |
+| compiled: RL host + optimized prompt + `calc_s4` | **0.943** | **+0.460 [+0.404, +0.516]** |
+| frozen_host: v0.1 compiled, no RL | 0.740 | +0.257 [+0.199, +0.314] |
+| rl_alone: RL host, no implant | 0.503 | +0.020 [−0.006, +0.046] |
+| rl_implants_off: RL host, calculator detached | 0.437 | −0.047 [−0.078, −0.015] |
+| implants_only: seed prompt + `calc_s4` | 0.540 | +0.057 [+0.030, +0.083] |
+| prompt_only: optimized prompt, no implant | 0.400 | −0.083 [−0.120, −0.047] |
+
+`rl_implants_off` is the host leaning the other way: RL trained with the calculator attached writes the trigger even
+when it is detached, which costs it on items where no answer follows. The pair is what wins.
+
+The veto survives RL. On 1,683 held-out GSM8K number endings (rows 2300–2400), `rl/summary.json` → `veto` gives
+`no_digit` 1.000 for both the base and the RL host, and `own_choice_kept` 0.9941 vs 0.9935.
+
+No program errors in any arm. Five completions in the compiled arm (21 in the original) were cut at `max_tokens`;
+two of those cuts failed to parse and scored 0, as did a handful in the other arms (≤1%).
+
+```
+uv run python examples/rl_arithmetic.py --device cuda --writer-model scripted --rl-steps 20 --run-dir implant_runs/rl-arith-1
+```
+
+Commit `2980ba3`, RTX 3080 Laptop 8 GiB (WSL2), 4 h 20 min wall (13:14–17:34 UTC), the RL arms 52.8 min each. The
+trained host is the LoRA adapter in `implant_runs/rl-arith-1/rl/host/rl/`. One seed; the runbook notes up to 3.5
+points between seeds at 300 updates in the reference, so a second seed (`--seed 1`) would show how stable the 20-update
+gain is.
+
 ## Development
 
 ```bash
