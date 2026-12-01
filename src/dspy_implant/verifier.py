@@ -377,5 +377,5 @@ def _plain_host(backend: Any) -> Iterator[None]:
 def verify_on_backend(backend: Any, machines_dir: str | Path, name: str, **kwargs: Any) -> Verdict:
     """Return `verify_machine` against an ImplantBackend's host. Its own implants are detached while the checks run."""
     with _plain_host(backend):
-        return verify_machine(machines_dir, name, model=backend.model, tok=backend.tokenizer, host_key=backend.host_key,
+        return verify_machine(machines_dir, name, model=backend.model, tok=backend.tokenizer, host_key=backend.cache_key,
                               cache_dir=backend.cache_dir, gain=backend.gain, chat_template_kwargs=backend.chat_template_kwargs, **kwargs)

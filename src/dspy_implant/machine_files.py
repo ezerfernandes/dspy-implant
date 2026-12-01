@@ -44,6 +44,7 @@ NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")
 MAX_WINDOW = 4096
 LIBRARY = frozenset(SPECS)  # the micromachines library; writer-built machines are added to SPECS later
 DEFAULT_MAX_STEPS = 64
+INSTALLED: set[str] = set()  # names `install` added to SPECS: the writer-built machines of this process
 REAL = "fiu"  # numpy dtype kinds a weight may have: float, signed and unsigned integer
 MAX_CASES = 5000
 MIN_FIRING_CASES = 20  # the verifier's defaults: cases where the machine writes, and where it stays silent
@@ -293,13 +294,20 @@ def save_machine(machines_dir: str | Path, name: str, data: Mapping[str, Any], s
     """Write machine `name`'s folder: spec.json, circuit.npz, cases.json and source.py. Returns the folder."""
     folder = machine_dir(machines_dir, name)
     folder.mkdir(parents=True, exist_ok=True)
+    for f, raw in {**machine_bytes(name, data, stack1, stack2, cases), "source.py": source.encode()}.items():
+        _write(folder / f, lambda fh, raw=raw: fh.write(raw))
+    return folder
+
+
+def machine_bytes(name: str, data: Mapping[str, Any], stack1: Mapping[str, Any], stack2: Mapping[str, Any],
+                  cases: list[dict[str, str]] | None = None) -> dict[str, bytes]:
+    """Return the machine as the bytes of its folder's data files: spec.json, circuit.npz and cases.json."""
     arrays = {**_flatten("stack1", stack1), **_flatten("stack2", stack2)}
     spec = {"name": name, **data, "stats": {"stack1": circuit_stats(stack1), "stack2": circuit_stats(stack2)}}
-    _write(folder / "circuit.npz", lambda f: np.savez(f, **arrays))
-    _write(folder / "spec.json", lambda f: f.write(json.dumps(spec, indent=1).encode()))
-    _write(folder / "cases.json", lambda f: f.write(json.dumps(check_cases(list(cases or [])), indent=0).encode()))
-    _write(folder / "source.py", lambda f: f.write(source.encode()))
-    return folder
+    npz = io.BytesIO()
+    np.savez(npz, **arrays)
+    return {"spec.json": json.dumps(spec, indent=1).encode(), "circuit.npz": npz.getvalue(),
+            "cases.json": json.dumps(check_cases(list(cases or [])), indent=0).encode()}
 
 
 def machine_names(machines_dir: str | Path) -> list[str]:
@@ -456,7 +464,13 @@ class LoadedMachine:
 def read_machine(machines_dir: str | Path, name: str) -> LoadedMachine:
     """Read machine `name`'s folder as data, all checked. Never runs the writer's code. A missing cases.json reads as no cases."""
     machine_dir(machines_dir, name)
-    raw = _read_files(machines_dir, name, ("spec.json", "circuit.npz", "cases.json"))
+    return parse_machine(name, _read_files(machines_dir, name, ("spec.json", "circuit.npz", "cases.json")))
+
+
+def parse_machine(name: str, raw: Mapping[str, bytes | None]) -> LoadedMachine:
+    """Check and parse a machine from the bytes of its data files (spec.json, circuit.npz and, optionally, cases.json)."""
+    check_name(name)
+    raw = {f: raw.get(f) for f in ("spec.json", "circuit.npz", "cases.json")}
     for f in ("spec.json", "circuit.npz"):
         if raw[f] is None:
             msg = f"{name}/{f} is missing"
@@ -485,6 +499,7 @@ def load_machine(machines_dir: str | Path, name: str) -> tuple[dict[str, Any], d
 def install(name: str, data: Mapping[str, Any], stack1: Mapping[str, Any], stack2: Mapping[str, Any]) -> None:
     """Add machine `name` to `micromachines.SPECS`, so micromachines builds it like a library machine (from the arrays)."""
     check_name(name)
+    INSTALLED.add(name)
     SPECS[name] = {**data, "text": {s: tuple(t) if isinstance(t, list) else t for s, t in data["text"].items()},
                    "build": lambda: (stack1, stack2)}
 

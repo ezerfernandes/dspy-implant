@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from dspy_implant.kernel import ImplantKernel
     from dspy_implant.writer_tool import Config, ImplantForwardTool
 
+CAPPED = "(the session reached max_turns without a final answer)"
 NOTES_CHARS = 20_000  # shown to the writer (dspy-wsp's limit)
 NOTES_BYTES = 1 << 20  # a larger notebook is not read at all
 CHOICE_BYTES = 1 << 20
@@ -56,13 +57,15 @@ def read_notes(work_dir: str | Path, limit: int = NOTES_CHARS) -> str:
 class MachineChoice:
     """The session's outcome: the chosen machines that are verified, the suggested instructions, and the final notes.
 
-    `rejected` maps a chosen name to why it was not kept (never verified, or registered again since).
+    `rejected` maps a chosen name to why it was not kept (never verified, or registered again since). `loaded` holds each
+    kept machine exactly as it passed verify, whatever its folder holds later.
     """
 
     machines: list[str]
     instructions: str | dict[str, str] | None
     notes: str
     rejected: dict[str, str] = field(default_factory=dict)
+    loaded: dict[str, mf.LoadedMachine] = field(default_factory=dict, repr=False, compare=False)  # the bytes that passed verify
 
 
 class MachineSession(Session):
@@ -130,7 +133,7 @@ class MachineSession(Session):
         instructions = choice.get("instructions")
         if not (instructions is None or isinstance(instructions, str) or (isinstance(instructions, dict) and all(isinstance(v, str) for v in instructions.values()))):
             instructions = None
-        return MachineChoice(kept, instructions, self.final_answer, rejected)
+        return MachineChoice(kept, instructions, self.final_answer, rejected, {n: self.tool.verified_machine(n) for n in kept})
 
     # --- the loop -----------------------------------------------------------------------------------------------------
     def _finish_hint(self) -> str:
@@ -140,8 +143,8 @@ class MachineSession(Session):
     def run(self, resume: bool = False) -> str:  # noqa: FBT001, FBT002 - dspy-wsp's signature
         """Run the session until the writer finishes, the passes run out or max_turns is reached. Returns the final notes."""
         next_user = self._start(resume=resume)
-        if next_user is None:
-            return self.final_answer
+        if next_user is None:  # already finished: by the writer's final reply, or at max_turns
+            return self.final_answer if (self.run_dir / "final_answer.md").exists() else CAPPED
         messages: list[dict] = []
         self._strikes = self._nudges = 0
         while self.turn < self.max_turns:
@@ -162,15 +165,20 @@ class MachineSession(Session):
                 next_user = self._handoff(kernel_restarted=False) + "\n\n" + next_user
             self.save_state()
         else:
-            self.final_answer = self.final_answer or "(the session reached max_turns without a final answer)"
+            self.final_answer = self.final_answer or CAPPED
             self.done = True
             self.save_state()
         return self.final_answer
 
     def _start(self, *, resume: bool) -> str | None:
-        """Return the first message (the task, or a handoff on resume), or None if a resumed session had already finished."""
+        """Return the first message (the task, or a handoff on resume), or None if a resumed session had already finished.
+
+        A session that stopped at max_turns without a final answer is not finished: resumed with a higher max_turns, it continues.
+        """
         self.run_dir.mkdir(parents=True, exist_ok=True)
         if resume and self.load_state():
+            if self.done and not (self.run_dir / "final_answer.md").exists() and self.turn < self.max_turns:
+                self.done = False  # it stopped at the old max_turns, without a final answer: a higher cap continues it
             if self.done:
                 return None
             self.conversation += 1
@@ -237,10 +245,18 @@ class SessionSettings:
     kernel_threads: int | None = None
     max_output: int = 10_000
     handoff_every: int = 40
-    max_turns: int = 1000
+    max_turns: int | None = None  # writer calls in all, the hard cap on cost; default 2 x (max_passes + max_code_runs)
     require_explanations: bool = True
     tool_limits: ToolLimits = field(default_factory=ToolLimits)
     verify_limits: vf.Limits = field(default_factory=vf.Limits)
+
+    def turn_cap(self) -> int:
+        """Return the hard cap on the writer's turns: `max_turns`, else twice the forward passes plus the Python runs.
+
+        Turns that run nothing still cost a writer call: invalid replies, blocks without an explanation, refused requests
+        and blocks sent after a budget is spent. This cap bounds them.
+        """
+        return self.max_turns if self.max_turns is not None else 2 * (self.max_passes + self.max_code_runs)
 
 
 def practice_jsonl(practice: Mapping[str, dspy.Example]) -> bytes:
@@ -284,7 +300,7 @@ def run_machine_session(*, harness: Harness, best: Config, metric: Any, writer_l
     (writer_dir / "task_prompt.txt").write_text(task)
     session = MachineSession(writer_lm=writer_lm, kernel=kernel, tool=tool, budget=Budget(max_passes=s.max_passes, max_code_runs=s.max_code_runs),
                              run_dir=writer_dir, work_dir=work, task_prompt=task, handoff_every=s.handoff_every,
-                             require_explanations=s.require_explanations, max_turns=s.max_turns)
+                             require_explanations=s.require_explanations, max_turns=s.turn_cap())
     try:
         kernel.start()
         session.run(resume=resume)

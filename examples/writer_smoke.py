@@ -111,6 +111,7 @@ def main(argv: Sequence[str] | None = None) -> dict:
     ap.add_argument("--items", type=int, default=16, help="practice questions")
     ap.add_argument("--max-passes", type=int, default=8)
     ap.add_argument("--max-code-runs", type=int, default=60)
+    ap.add_argument("--max-turns", type=int, default=None, help="hard cap on writer calls (default: 2 x (max passes + max code runs))")
     ap.add_argument("--max-tokens", type=int, default=256)
     ap.add_argument("--batch-size", type=int, default=8)
     ap.add_argument("--sandbox", default="auto", choices=["auto", "none"])
@@ -136,7 +137,7 @@ def main(argv: Sequence[str] | None = None) -> dict:
     rows = harness._run(program, (), list(harness.practice.items()), which="baseline")  # noqa: SLF001 - an unbudgeted baseline run
     baseline = harness.summarize(rows)["score"]
     print(f"baseline on {len(rows)} practice questions: {baseline:.3f}")
-    settings = SessionSettings(max_passes=args.max_passes, max_code_runs=args.max_code_runs, sandbox=args.sandbox)
+    settings = SessionSettings(max_passes=args.max_passes, max_code_runs=args.max_code_runs, sandbox=args.sandbox, max_turns=args.max_turns)
     choice = run_machine_session(harness=harness, best=best, metric=weekday_metric, writer_lm=make_writer(args.writer_model),
                                  writer_dir=run_dir / "writer", failures=describe_failures(rows, harness.practice), settings=settings,
                                  task_description="Answer weekday questions: which day of the week it will be in a given number of days.",

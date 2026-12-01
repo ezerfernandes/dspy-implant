@@ -178,6 +178,9 @@ class FakeTool:
     def verified_machines(self):
         return [n for n, ok in self.verified.items() if ok]
 
+    def verified_machine(self, name):
+        return f"machine {name}" if self.verified.get(name) else None
+
     def state(self):
         return {"verified": dict(self.verified)}
 
@@ -320,8 +323,10 @@ def test_the_choice_keeps_only_verified_unchanged_machines(tmp_path):
     tool.verified = {"good": True, "changed": False}
     (tmp_path / "work" / "choice.json").write_text(json.dumps({"machines": ["good", "changed", "never", "good"], "instructions": {"predict": "Do it."}}))
     session.final_answer = "notes"
-    assert session.choice() == MachineChoice(["good"], {"predict": "Do it."}, "notes", {
+    choice = session.choice()
+    assert choice == MachineChoice(["good"], {"predict": "Do it."}, "notes", {
         "changed": "registered again (or unreadable) since it passed verify", "never": "it never passed verify"})
+    assert choice.loaded == {"good": "machine good"}
 
 
 @pytest.mark.parametrize("content", ["{", "[]", '{"machines": "good"}', '{"machines": [1]}'])
@@ -354,3 +359,32 @@ def test_resume_without_tool_state_restores_nothing(tmp_path):
     again, _, tool, _ = make_session(tmp_path, ["done"], max_nudges=0)
     again.run(resume=True)
     assert tool.restored is None
+
+
+def test_turns_that_run_nothing_still_stop_at_the_turn_cap_and_a_higher_cap_resumes(tmp_path):
+    invalid = "Two blocks.\n```python\na\n```\n```python\nb\n```"
+    session, engine, _, kernel = make_session(tmp_path, [invalid] * 10, max_turns=4)
+    assert session.run() == "(the session reached max_turns without a final answer)"
+    assert (len(engine.seen), kernel.ran, session.budget.passes_used, session.budget.code_runs_used) == (4, [], 0, 0)
+    same, engine, *_ = make_session(tmp_path, ["done"], max_turns=4)
+    assert same.run(resume=True) == "(the session reached max_turns without a final answer)"  # the same cap ends it at once
+    assert engine.seen == []
+    higher, engine, *_ = make_session(tmp_path, ["done"], max_turns=10, max_nudges=0)
+    assert higher.run(resume=True) == "done"
+    assert engine.seen[0][0][1].startswith("HANDOFF. The run was resumed")
+    assert higher.turn == 5
+
+
+def test_the_turn_cap_defaults_to_twice_the_passes_and_runs():
+    assert SessionSettings(max_passes=8, max_code_runs=60).turn_cap() == 136
+    assert SessionSettings(max_passes=8, max_code_runs=60, max_turns=20).turn_cap() == 20
+
+
+
+def test_a_session_that_ended_with_an_empty_final_reply_stays_finished(tmp_path):
+    session, *_ = make_session(tmp_path, [""], max_nudges=0)
+    assert session.run() == ""
+    assert (tmp_path / "writer" / "final_answer.md").read_text() == ""
+    again, engine, *_ = make_session(tmp_path, ["more"], max_turns=50)
+    assert again.run(resume=True) == ""
+    assert engine.seen == []  # a higher cap does not re-open a session that the writer finished

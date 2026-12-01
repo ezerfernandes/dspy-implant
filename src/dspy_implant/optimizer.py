@@ -91,13 +91,21 @@ class ImplantProgram(RecordImplants):
             "veto": (b.init_kwargs() or {}).get("veto") if hasattr(b, "init_kwargs") else None, "veto_cache": veto_cache,
             "adapter": type(self._adapter).__name__, "manifest": getattr(self, "implant_manifest", None),
         }
+        from dspy_implant.writer_phase import saved_machines
+
+        writer_machines = saved_machines(self.implants or ())
+        if writer_machines:  # v0.2: the writer-built machines travel with the program, as data
+            state["implant"]["writer_machines"] = writer_machines
         return state
 
     @override
     def load_state(self, state: dict[str, Any], *, allow_unsafe_lm_state: bool = False) -> Self:
         """Load a saved ImplantProgram (or plain program) state: rebuilds the backend through the LM state and re-binds it."""
-        self.program.load_state({k: v for k, v in state.items() if k not in ("implant", "metadata")}, allow_unsafe_lm_state=allow_unsafe_lm_state)
+        from dspy_implant.writer_phase import install_saved
+
         info = state.get("implant") or {}
+        install_saved(info.get("writer_machines"), allow_unsafe_lm_state=allow_unsafe_lm_state)  # before the backend attaches them
+        self.program.load_state({k: v for k, v in state.items() if k not in ("implant", "metadata")}, allow_unsafe_lm_state=allow_unsafe_lm_state)
         if info.get("implants") is not None:
             self.implants = tuple(info["implants"])
         if info.get("adapter"):
@@ -163,7 +171,10 @@ def load_compiled(path: str | Path, program: dspy.Module, *, allow_unsafe_lm_sta
     """
     import orjson
 
+    from dspy_implant.writer_phase import install_saved
+
     state = orjson.loads(Path(path).read_bytes())
+    install_saved((state.get("implant") or {}).get("writer_machines"), allow_unsafe_lm_state=allow_unsafe_lm_state)
     for backend_state in _backend_states(state) if backend_overrides else ():
         backend_state.update(backend_overrides)
     program.load_state({k: v for k, v in state.items() if k not in ("implant", "metadata")}, allow_unsafe_lm_state=allow_unsafe_lm_state)
@@ -217,6 +228,13 @@ class ImplantOptimizer(Teleprompter):
             (no implants) for the paired comparison; the compiled program keeps the trained host. Needs the `rl` extra
             for LoRA (the default).
         rl_steps, rl_kwargs: the RL phase's updates and settings (`dspy_implant.rl.grpo.RLConfig`).
+        allow_new_machines: after pruning, give the writer LM a session to build new machines for the failures that remain
+            (v0.2, `dspy_implant.writer_phase`); verified machines join the pool, then GEPA and pruning run again.
+        max_new_machines, max_code_runs, sandbox: how many new machines may join, the writer's Python runs, and its
+            kernel's sandbox ("auto" refuses to run without bubblewrap; "none" runs the writer's code unsandboxed).
+        writer_kwargs: more writer-phase settings: the session's forward passes (`max_passes`), the hard cap on writer
+            calls (`max_turns`, default 2 x (passes + code runs)), kernel limits, `gepa_metric_calls` for the second GEPA
+            and a `task_description` (`writer_phase.WriterSettings.from_kwargs`).
         adapter: the DSPy adapter the student runs with (default dspy.ChatAdapter()).
         backend_kwargs: extra ImplantBackend arguments when student_model is an id.
 
@@ -227,7 +245,8 @@ class ImplantOptimizer(Teleprompter):
                  max_passes: int = 30, holdout: float = 0.25, holdout_key: Callable[[dspy.Example], Any] | None = None,
                  run_dir: str | Path | None = None, seed: int = 0, fallback_if_worse: bool = False, gepa_kwargs: Mapping[str, Any] | None = None,
                  freeze_host: bool = True, rl_steps: int = 0, rl_kwargs: Mapping[str, Any] | None = None, adapter: dspy.Adapter | None = None,
-                 backend_kwargs: Mapping[str, Any] | None = None) -> None:
+                 backend_kwargs: Mapping[str, Any] | None = None, allow_new_machines: bool = False, max_new_machines: int = 2,
+                 max_code_runs: int = 200, sandbox: str = "auto", writer_kwargs: Mapping[str, Any] | None = None) -> None:
         """Check the settings and resolve `machines` into the candidate pool; the arguments are described on the class."""
         super().__init__()
         self.freeze_host = freeze_host
@@ -260,6 +279,15 @@ class ImplantOptimizer(Teleprompter):
         self.adapter = adapter if adapter is not None else dspy.ChatAdapter()
         self.backend_kwargs = dict(backend_kwargs or {})
         self._backend = None
+        self.writer_settings = None
+        if allow_new_machines:
+            if writer_lm is None:
+                msg = "allow_new_machines needs writer_lm: the writer LM builds the machines"
+                raise ValueError(msg)
+            from dspy_implant.writer_phase import WriterSettings
+
+            self.writer_settings = WriterSettings.from_kwargs(max_new_machines=max_new_machines, max_code_runs=max_code_runs, sandbox=sandbox,
+                                                              writer_kwargs=writer_kwargs)
 
     @property
     def backend(self) -> ImplantBackend:
@@ -276,7 +304,7 @@ class ImplantOptimizer(Teleprompter):
     @override
     def compile(self, student: dspy.Module, *, trainset: list[dspy.Example], teacher: dspy.Module | None = None,
                 valset: list[dspy.Example] | None = None, **kwargs: Any) -> ImplantProgram:
-        """Compile `student`: baseline, pool, GEPA, pruning and the final check (see the module docstring).
+        """Compile `student`: baseline, pool, GEPA, pruning (then the writer phase, with allow_new_machines) and the final check.
 
         `teacher` and any other keyword arguments are ignored. Returns an ImplantProgram with the kept implants, its
         `implant_report` and `implant_manifest`.
@@ -302,6 +330,10 @@ class ImplantOptimizer(Teleprompter):
 
         # 4. prune by leave-one-out on the holdout with the optimized prompt
         kept, report["pruning"] = self._prune(optimized, h)
+
+        # 4c. allow_new_machines: the writer builds machines for the remaining failures; they join, GEPA and pruning run again (v0.2)
+        if self.writer_settings is not None:
+            optimized, kept, report["writer"] = self._writer_phase(h, backend, optimized, kept)
 
         # 4b. freeze_host=False: RL on the host with the kept implants attached, and RL alone for the comparison (v0.3)
         rl = None
@@ -342,8 +374,9 @@ class ImplantOptimizer(Teleprompter):
         return compiled
 
     # --- step 3 -----------------------------------------------------------------------
-    def _gepa(self, program: ImplantProgram, h: Harness, backend: ImplantBackend) -> tuple[ImplantProgram, dict[str, Any]]:
-        kwargs = dict(self.gepa_kwargs)
+    def _gepa(self, program: ImplantProgram, h: Harness, backend: ImplantBackend,
+              gepa_kwargs: Mapping[str, Any] | None = None) -> tuple[ImplantProgram, dict[str, Any]]:
+        kwargs = dict(self.gepa_kwargs if gepa_kwargs is None else gepa_kwargs)
         if not any(kwargs.get(k) is not None for k in GEPA_BUDGET_KEYS):
             kwargs["max_metric_calls"] = 4 * (len(h.practice) + len(h.holdout))
         kwargs.setdefault("num_threads", max(1, int(getattr(backend, "concurrency", 1) or 1)))
@@ -366,8 +399,8 @@ class ImplantOptimizer(Teleprompter):
         return optimized, info
 
     # --- step 4 -----------------------------------------------------------------------
-    def _prune(self, optimized: ImplantProgram, h: Harness) -> tuple[tuple[str, ...], dict[str, Any]]:
-        pool = tuple(self.pool)
+    def _prune(self, optimized: ImplantProgram, h: Harness, pool: Iterable[str] | None = None) -> tuple[tuple[str, ...], dict[str, Any]]:
+        pool = tuple(self.pool if pool is None else pool)
         info: dict[str, Any] = {"contributions": {}, "dropped": {}}
         try:
             full = h.score_pass(optimized, pool, split="holdout", label="pool")
@@ -396,6 +429,16 @@ class ImplantOptimizer(Teleprompter):
             info["dropped"][m] = f"beyond max_implants={self.max_implants}"
         h.write_selection({"implants": list(kept), **info})
         return kept, info
+
+    # --- step 4c ----------------------------------------------------------------------
+    def _writer_phase(self, h: Harness, backend: ImplantBackend, optimized: ImplantProgram,
+                      kept: tuple[str, ...]) -> tuple[ImplantProgram, tuple[str, ...], dict[str, Any]]:
+        from dspy_implant.writer_phase import WriterPhase
+
+        phase = WriterPhase(harness=h, backend=backend, metric=self.metric, writer_lm=self.writer_lm, settings=self.writer_settings,
+                            gepa=lambda program, kwargs: self._gepa(program, h, backend, kwargs), gepa_kwargs=self.gepa_kwargs,
+                            prune=lambda program, pool: self._prune(program, h, pool))
+        return phase.run(optimized, kept)
 
     # --- manifest ---------------------------------------------------------------------
     def _manifest(self, backend: ImplantBackend, kept: tuple[str, ...]) -> dict[str, Any]:

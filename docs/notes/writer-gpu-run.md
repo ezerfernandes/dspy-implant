@@ -28,7 +28,8 @@ The writer's key goes in the environment:
 
 The question: can a real writer, given the task prompt, build a machine that registers in the kernel and passes every
 verification gate on the host? The toy task is weekday arithmetic ("Today is Tuesday. What day of the week will it be in 17
-days?"). No library machine covers it, and Qwen3-0.6B scored 0/8 on it at baseline on the dev box.
+days?"). No library machine covers it. In the offline scripted check on the dev box (`--items 8`, CPU), Qwen3-0.6B scored
+0/8 at baseline (`baseline` in that run's `smoke_summary.json`); `.7` records the real run's own baseline.
 
 First check the plumbing offline. It makes no API calls: a scripted writer registers the prompt's worked example.
 
@@ -47,7 +48,10 @@ uv run python examples/writer_smoke.py --device cuda --batch-size 16 \
 - `--writer-model anthropic/claude-opus-5-5`, or any DSPy model string, works as well.
 - The budget is `--max-passes 8` forward passes and `--max-code-runs 60` Python runs.
 - If the run is interrupted, run the same command with `--resume`. The session continues where it stopped, and machines that passed verify stay attachable.
-- Cost: the writer gets at most one turn per Python run or forward pass, plus a few nudges: about 70 turns with the defaults. Each turn resends the conversation, which restarts every 40 turns. Check your provider's current pricing before running.
+- Cost: typically about one writer turn per Python run or forward pass, plus a few nudges, so about 70 turns with the defaults. Each turn resends the conversation, which restarts every 40 turns.
+  - Turns that run nothing still cost a call: invalid replies, blocks without an explanation, refused requests and blocks sent after a budget is spent.
+  - The hard cap is `--max-turns`, by default twice the forward passes plus the Python runs: 136 with the defaults. At the cap the session ends with "(the session reached max_turns without a final answer)".
+  - Check your provider's current pricing before running.
   - Token usage is recorded in `implant_runs/writer-smoke/writer/choice.json` (`writer_usage`).
   - With OpenCode Go, set `OPENCODE_WRITER_USAGE=usage.jsonl` for a per-call log.
 
@@ -67,3 +71,4 @@ uv run python examples/writer_smoke.py --device cuda --batch-size 16 \
 - A verify pass that seems to hang is usually the one-off write-direction solve for new output tokens. It is cached
   afterwards, in `~/.cache/dspy-implant` or `$DSPY_IMPLANT_CACHE`.
 - `No Python runs are left` / `No forward passes are left`: the budget is spent. Raise `--max-code-runs` / `--max-passes` and run with `--resume`.
+- `(the session reached max_turns without a final answer)`: the turn cap was hit. Run with `--resume` and a higher `--max-turns`; the session continues where it stopped. With the same cap it would end at once.
