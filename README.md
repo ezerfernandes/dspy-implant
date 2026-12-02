@@ -371,6 +371,8 @@ library only (step 4) 0.517 -> compiled 0.983; paired gain +0.467, 95% CI [+0.40
 | | |
 |---|---|
 | sizes | 48 practice / 16 holdout / 300 hidden valset |
+| machine | NVIDIA GeForce RTX 3080 Laptop GPU (8 GiB), WSL2 Ubuntu 24.04 |
+| commit | `c14f266` |
 | pool | `--machines calc_s4`; the 9-machine pool thrashed at the 8 GiB ceiling, and no library machine reads weekday triggers, so the library-only capability is unchanged |
 | writer | 23 session calls, 526k input / 71k output tokens; 63 writer-engine calls in all, $0.18 of list price |
 | passes / GEPA | 9 of 30; 260 then 130 metric calls |
