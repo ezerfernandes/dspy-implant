@@ -454,25 +454,48 @@ trained host is the LoRA adapter in `implant_runs/rl-arith-1/rl/host/rl/`. One s
 points between seeds at 300 updates in the reference, so a second seed (`--seed 1`) would show how stable the 20-update
 gain is.
 
-### GSM-Hard (pending the GPU run)
+### GSM-Hard: calculator alone vs compiled (2026-12-02)
 
 In the micromachines repo the calculator implant took Qwen3-0.6B-Base from 27% to 35% on GSM-Hard with no prompt
 optimization. `examples/gsm_hard.py` measures what ImplantOptimizer adds on top of the calculator. It compiles
 `dspy.ChainOfThought("question -> answer")` on GSM-Hard (`dspy_implant.gsm_hard`: 1,319 questions, a seeded disjoint
 split) with `calc_s4` in the pool. The final check pairs the compiled program with the original program and with the
-implants-only arm (the default prompt plus the kept calculator), and that second pair is the answer. The full run
-(200 training, 300 hidden questions) needs a GPU: it is `docs/gpu-run.md` section 7 and the human's bead
-`dspy-implant-4v4`.
+implants-only arm (the default prompt plus the kept calculator), and that second pair is the answer.
 
-Only the CPU smoke has run, and it checks the plumbing, not GSM-Hard: `uv run python examples/gsm_hard.py --smoke
---writer-model scripted`, 8 practice / 4 holdout / 8 hidden questions, 21 min. On the 4 holdout items the host scored 0
-with and without the calculator (it fired on 2 and wrote exact results, but the host's own steps were wrong), so pruning
-dropped it; the hidden valset scored 0.250 for the original and the compiled program alike.
+```
+uv run python examples/gsm_hard.py --device cuda --batch-size 4 --writer-model opencode-go/deepseek-v4.1-flash --run-dir implant_runs/gsm-hard
+```
+
+```
+valset (300 items): original 0.073 -> compiled 0.150; paired gain +0.077, 95% CI [+0.035, +0.119] (excludes 0); improved 33, worsened 10
+calculator alone (default prompt + calc_s4) 0.107 -> compiled 0.150; paired gain +0.043, 95% CI [-0.000, +0.087] (includes 0); improved 29, worsened 16
+```
+
+| | |
+|---|---|
+| sizes | 150 practice / 50 holdout / 300 hidden valset |
+| machine | NVIDIA GeForce RTX 3080 Laptop GPU (8 GiB), WSL2 Ubuntu 24.04 |
+| commit | `c14f266` |
+| pool | `calc_s4`, kept; it fired on 57.7% of items |
+| writer | DeepSeek V4.1 Flash, 51 reflection calls, $0.14 of list price |
+| GEPA / passes | 804 metric calls (the 4 x 200 budget); 5 passes |
+| batch | 4; batch 8 pinned the 8 GiB card at the ceiling (~52 s/rollout) |
+| wall time | 2 h 18 min (17:10-19:28 UTC) |
+| run folder | `implant_runs/gsm-hard` |
+
+**What it says.** The compiled program beats the unoptimized one by +0.077 with a CI that excludes 0. But the question
+this run exists to answer — what prompt optimization adds on top of the calculator — is +0.043, and its CI just
+includes 0. The prompt-only arm (0.127) is most of the compiled score, and the calculator adds about +0.023 over that
+prompt alone (raw difference; the summary has no paired CI for that pair). On GSM-Hard, the prompt is the bigger lever;
+the calculator's contribution over the prompt is small at this scale. No program errors; 1 compiled item was cut at
+`max_tokens` (10 in prompt-only).
 
 Two things keep these numbers apart from micromachines' 27% → 35%. The host and prompt differ: the chat model with
 DSPy's ChatAdapter and `calc_s4`, against Base with an 8-shot text prompt and `calc_s3`. And the metric differs: the
 last number in the answer within 0.005 of the target, against `|pred - gold| <= 1e-6 * max(1, |gold|)`. GSM-Hard's
-targets are also noisy, since each comes from the dataset's `code` run on the changed numbers.
+targets are also noisy, since each comes from the dataset's `code` run on the changed numbers. The CPU smoke
+(`--smoke`, 8/4/8) checks the plumbing only: 0.250 → 0.250, and pruning drops `calc_s4` because it never fired on the
+4 holdout items.
 
 ## Development
 
