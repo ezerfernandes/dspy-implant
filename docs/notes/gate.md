@@ -162,5 +162,19 @@ What the smoke shows, beyond the plumbing:
 
 ### GPU run
 
-The full run is in `docs/rl-gpu-run.md`, section 6. It needs the RL run folder (`implant_runs/rl-arith-1`) on the GPU
-machine.
+The full run is `docs/rl-gpu-run.md`, section 6, on the RL host from `implant_runs/rl-arith-1` (2026-12-02, commit
+`c14f266`, RTX 3080 Laptop 8 GiB, 32 min). The probe (277 hidden states, L2 0.1, 99.5% true-pass) scored AUROC 1.000 on
+the held-out 20% (38 true, 17 false).
+
+```
+false fires, number questions: 119 in 119/300 items (39.7%) -> 0 in 0/300
+arithmetic: 0 false, 283 true, gate off and on
+the gate on every ungated first-call fire: passes 283/283 true (1.000), blocks 119/119 false (1.000)
+arithmetic true fires kept every call: 283/283 (1.000)
+gate on vs off, arithmetic: 0.943 -> 0.943, +0.000 [0.000, 0.000]; improved 0, worsened 0
+acceptance: false_fires_lower True, arithmetic_not_lower True, arithmetic_items_worsened 0
+```
+
+The gate removed every false fire on the number questions (including the "more digits" type held out of the fit: 6/6)
+and blocked no true arithmetic fire; the arithmetic valset and the paired gains over the original (+0.460) and over RL
+alone (+0.440) are unchanged. Gate: `implant_runs/gate-1/gate.pt`.
