@@ -12,7 +12,9 @@ Algorithm (v0.1; the reasons are in the v0.1 epic):
    attached, plus "RL alone" (no implants) from the same base host for the paired comparison.
 5. Final check on the hidden valset: paired original (original prompt, no implants) vs compiled, same seeds. If passes
    are left, also a prompt-only arm (optimized prompt, no implants) and an implants-only arm (original prompt, kept
-   implants); with RL, first the RL-alone, frozen-host and implants-off arms.
+   implants); with a writer-built machine kept (4c), before those two a library-only arm (step 4's program and
+   implants), paired with the compiled program in the writer report; with RL, the RL-alone, frozen-host and
+   implants-off arms before all of them.
 
 Budget: `max_passes` counts the harness's scoring passes (step 1, the pool pass and the ablations of step 4, and the
 optional arms of step 5); the final check itself is free, as in WeightSpace. GEPA's metric calls are budgeted separately
@@ -332,8 +334,7 @@ class ImplantOptimizer(Teleprompter):
         kept, report["pruning"] = self._prune(optimized, h)
 
         # 4c. allow_new_machines: the writer builds machines for the remaining failures; they join, GEPA and pruning run again (v0.2)
-        if self.writer_settings is not None:
-            optimized, kept, report["writer"] = self._writer_phase(h, backend, optimized, kept)
+        optimized, kept, library_arm = self._writer_phase(h, backend, optimized, kept, report)
 
         # 4b. freeze_host=False: RL on the host with the kept implants attached, and RL alone for the comparison (v0.3)
         rl = None
@@ -347,10 +348,11 @@ class ImplantOptimizer(Teleprompter):
         compiled = ImplantProgram(optimized.program, backend, adapter=self.adapter, implants=kept)
         if h.valset:
             optional_arms = {"prompt_only": (optimized, ()), "implants_only": (original, kept)}
-            arms = optional_arms if h.budget.passes_left >= len(optional_arms) else {}  # optional arms, one pass each
+            # optional arms, one pass each; the library-only arm first among them, as the harness skips the arms past the budget
+            arms = {**library_arm, **(optional_arms if h.budget.passes_left >= len(optional_arms) + len(library_arm) else {})}
             pair = ((original, ()), (compiled, kept))
             if rl is not None:  # every program on its own host version; the harness skips the arms past the budget
-                *pair, arms = rl.final_check_programs(original, optional_arms)
+                *pair, arms = rl.final_check_programs(original, {**library_arm, **optional_arms})
             check = h.final_check(*pair, fallback_if_worse=self.fallback_if_worse, arms=arms)
             report["final_check"] = check
             if check["fallback"]:
@@ -358,6 +360,10 @@ class ImplantOptimizer(Teleprompter):
                 kept = ()
         else:
             logger.warning("no valset: the compiled program is returned without the paired final check")
+        if library_arm:
+            from dspy_implant.writer_phase import paired_vs_library
+
+            report["writer"]["vs_library_only"] = paired_vs_library(h.run_dir, report.get("final_check"))
         if rl is not None:  # keep the trained host (or the base host after a fallback) as the backend's host
             report["rl"] = rl.finish(report.get("final_check"))
         backend.set_implants(kept)
@@ -431,14 +437,22 @@ class ImplantOptimizer(Teleprompter):
         return kept, info
 
     # --- step 4c ----------------------------------------------------------------------
-    def _writer_phase(self, h: Harness, backend: ImplantBackend, optimized: ImplantProgram,
-                      kept: tuple[str, ...]) -> tuple[ImplantProgram, tuple[str, ...], dict[str, Any]]:
-        from dspy_implant.writer_phase import WriterPhase
+    def _writer_phase(self, h: Harness, backend: ImplantBackend, optimized: ImplantProgram, kept: tuple[str, ...],
+                      report: dict[str, Any]) -> tuple[ImplantProgram, tuple[str, ...], dict[str, tuple[ImplantProgram, tuple[str, ...]]]]:
+        """Run step 4c if allow_new_machines: return the program, its implants and the final check's library-only arm.
+
+        The phase's report goes in report["writer"]. The arm is step 4's result, {} unless a writer-built machine was kept;
+        without allow_new_machines, this returns step 4's result and no arm.
+        """
+        if self.writer_settings is None:
+            return optimized, kept, {}
+        from dspy_implant.writer_phase import WriterPhase, library_arm
 
         phase = WriterPhase(harness=h, backend=backend, metric=self.metric, writer_lm=self.writer_lm, settings=self.writer_settings,
                             gepa=lambda program, kwargs: self._gepa(program, h, backend, kwargs), gepa_kwargs=self.gepa_kwargs,
                             prune=lambda program, pool: self._prune(program, h, pool))
-        return phase.run(optimized, kept)
+        program, implants, report["writer"] = phase.run(optimized, kept)
+        return program, implants, library_arm(optimized, kept, report["writer"])
 
     # --- manifest ---------------------------------------------------------------------
     def _manifest(self, backend: ImplantBackend, kept: tuple[str, ...]) -> dict[str, Any]:

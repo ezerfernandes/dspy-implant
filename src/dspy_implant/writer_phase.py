@@ -8,6 +8,10 @@ After v0.1's GEPA and pruning (steps 3 and 4):
 4. a short GEPA runs again with the new pool attached, starting from the writer's suggested instructions if it gave any,
    and pruning runs again.
 
+When a new machine is kept, the final check adds a `library_only` arm: step 4's program and library implants, the
+result before the writer phase (`library_arm`). `paired_vs_library` pairs the compiled program with it on the hidden
+valset, which measures what the writer-built machines add.
+
 The machines travel as data: their spec and compiled circuit, never the writer's code. The run folder keeps each new
 machine's folder (`run_dir/machines/<name>/`, with its source for the record), and `ImplantProgram.save` embeds the
 spec and circuit of every writer-built machine it uses. Loading such a program installs them again and needs
@@ -17,13 +21,17 @@ spec and circuit of every writer-built machine it uses. Loading such a program i
 from __future__ import annotations
 
 import base64
+import json
 import logging
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from dspy_wsp.forward import copy_program
+from dspy_wsp import stats
+from dspy_wsp.forward import ForwardTool, copy_program
 
 from dspy_implant import machine_files as mf
+from dspy_implant.harness import Z95
 from dspy_implant.writer_prompts import describe_failures
 from dspy_implant.writer_session import MachineChoice, SessionSettings, run_machine_session
 from dspy_implant.writer_tool import Config, ImplantForwardTool
@@ -37,6 +45,7 @@ logger = logging.getLogger(__name__)
 
 SAVED_FILES = ("spec.json", "circuit.npz")
 MIN_PASSES = 2  # the failures pass and the second pruning's pool pass
+LIBRARY_ARM = "library_only"  # the final check's arm for step 4's result: library machines and an optimized prompt
 
 
 @dataclass
@@ -148,6 +157,34 @@ def install_saved(saved: Mapping[str, Any] | None, *, allow_unsafe_lm_state: boo
         if entry.get("trigger"):
             TRIGGERS[name] = Trigger(entry["trigger"], example=None)
     return list(saved)
+
+
+# --- the final check's library-only arm -----------------------------------------------------------------------------
+def library_arm(program: Any, kept: Iterable[str], report: Mapping[str, Any]) -> dict[str, tuple[Any, tuple[str, ...]]]:
+    """Return the final check's library-only arm, {LIBRARY_ARM: (program, kept)}, if the phase kept a new machine, else {}.
+
+    `program` and `kept` are step 4's result (what `WriterPhase.run` started from) and `report` is the phase's report.
+    When the phase left step 4's result in place, the arm would repeat the compiled program, so there is none.
+    """
+    if not set(report.get("new_machines") or ()) & set(report.get("kept") or ()):
+        return {}
+    return {LIBRARY_ARM: (program, tuple(kept))}
+
+
+def paired_vs_library(run_dir: str | Path, check: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """Pair the compiled program with the library-only arm on the hidden valset, from the final check's rows.
+
+    Returns `dspy_wsp.stats.paired` (gain = compiled - library only) with its 95% CI, or None if the arm did not run.
+    """
+    if not check or LIBRARY_ARM not in check.get("arms", {}):
+        return None
+    scores = {}
+    for which in ("compiled", LIBRARY_ARM):
+        lines = (Path(run_dir) / "final_check" / f"{which}.jsonl").read_text().splitlines()
+        scores[which] = ForwardTool._scores([json.loads(line) for line in lines if line.strip()])  # noqa: SLF001 - the harness's grouping
+    p = stats.paired(scores[LIBRARY_ARM], scores["compiled"])
+    p["ci95"] = [p["gain"] - Z95 * p["se"], p["gain"] + Z95 * p["se"]]
+    return p
 
 
 # --- step 4c ---------------------------------------------------------------------------------------------------------

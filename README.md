@@ -202,7 +202,10 @@ their writes add, so at most one per family can be attached.
 A writer LM can also build a machine (v0.2): `ImplantOptimizer(..., allow_new_machines=True)` gives it a session after
 pruning to build one for the failures that remain, and a machine joins the pool only after the verifier passes it
 (exactness, silence, the reader on the whole vocabulary, the head's argmax and a size limit). The kernel is sandboxed
-(`sandbox="auto"` needs bubblewrap); `docs/notes/writer-gpu-run.md` is the real-writer runbook.
+(`sandbox="auto"` needs bubblewrap); `docs/notes/writer-gpu-run.md` is the real-writer runbook. When a writer-built
+machine is kept, the final check adds a `library_only` arm, step 4's program and library implants, and
+`implant_report["writer"]["vs_library_only"]` pairs the compiled program with it: what the new machine adds.
+`examples/writer_weekday.py` runs this on weekday arithmetic.
 
 ## Limits
 
@@ -212,8 +215,8 @@ pruning to build one for the failures that remain, and a machine joins the pool 
   minutes), which takes hours on a CPU. A GPU does it in minutes.
 - **RL on the host** (`freeze_host=False`, v0.3) needs the `rl` extra and a GPU for a real run; the 20-update paired
   result is in Results. One arm took 53 min on an 8 GiB card.
-- **Writer-built machines** (v0.2) are sandboxed and verified, but the example task that uses one in a compiled program
-  (`.6`) is still pending; the smoke result is in Results.
+- **Writer-built machines** (v0.2) are sandboxed and verified. The example task's run with a real writer (`.8`,
+  `docs/notes/writer-gpu-run.md` section 2) is still pending; Results has its scripted-writer smoke.
 - **Bit-identity** (silent implants, batched vs one-at-a-time decoding) is verified on CPU in fp32, which is the host's
   default dtype here. On CPU it also needs `MKL_CBWR=COMPATIBLE` set before torch is imported, because the PyPI torch
   wheel's MKL is not bitwise reproducible between calls otherwise. The tests and `examples/arithmetic.py` set it; set it
@@ -338,8 +341,40 @@ with a symbol spliced in (14,863 tokens; logits bit-identical on 16). On the 16 
 0.0625 for the previous best: paired +0.9375, 95% CI [0.8150, 1.0600]. The session used 51 writer turns, 38 Python runs
 and 4 forward passes (33m42s, $0.19 of list price), and the machine travels with a compiled program as data.
 
-This is the smoke, not v0.2's headline: the example task where a compiled program uses a writer-built machine (`.6`) is
-still pending.
+That was the session on its own. The example task below runs a whole compile with a writer-built machine.
+
+#### The example task: weekday arithmetic in a compiled program (`.6`)
+
+`examples/writer_weekday.py` compiles `dspy.ChainOfThought("question -> answer")` on weekday questions with
+`allow_new_machines=True`. The final check pairs the compiled program with the original one, and with step 4's result,
+the library-only-plus-prompt program (`library_only`). v0.2's success criterion is the second pair: a positive gain
+whose 95% CI excludes 0, with a writer-built machine in the compiled program. The run with a real writer is the human's
+(`.8`, `docs/notes/writer-gpu-run.md` section 2) and is pending.
+
+Only the offline smoke has run. The scripted writer stands in for both of the writer's roles: it proposes one fixed
+instruction to GEPA, and in the session it registers a weekday adder written by hand (`dspy_implant.weekday.MACHINE`:
+55 ReLU units, 664 nonzero weights, on `'<day> + <n> ='`), verifies it on the host and chooses it. That machine passes
+every gate on Qwen3-0.6B (`tests/test_weekday_slow.py`: 179 exact cases, head margin 16.6, silent on 387 texts). So
+the smoke shows the plumbing, not a writer's result:
+
+```
+uv run python examples/writer_weekday.py --smoke --writer-model scripted     # CPU, 12 min on a warm cache
+valset (8 items): original 0.125 -> compiled 0.625; paired gain +0.500, 95% CI [+0.130, +0.870] (excludes 0); improved 4, worsened 0
+library only (step 4) 0.125 -> compiled 0.625; paired gain +0.500, 95% CI [+0.130, +0.870] (excludes 0); improved 4, worsened 0
+OK: the compiled program uses the writer-built machine(s) ['weekday_add_072bbfe9']
+```
+
+| | |
+|---|---|
+| sizes | 8 practice / 4 holdout / 8 hidden valset, disjoint; pool `calc_s4` (it never fired, so step 4 kept no implant) |
+| second pruning | holdout 0.75 with `weekday_add_072bbfe9`, 0.00 without it (contribution +0.75) |
+| arms | prompt only 0.000 (the compiled prompt without the machine: the second GEPA adds nothing alone), implants only 0.125; the compiled program fired on 7 of 8 items |
+| budget | 8 of 12 passes; GEPA 16 + 13 metric calls; no API calls |
+
+The first write-direction solve for the seven day tokens took most of the 41 min of `tests/test_weekday_slow.py` on
+the dev CPU; it is cached afterwards. With 8 hidden items the CI is wide. The metric takes the last day the answer
+names, as the arithmetic metric takes the last number, because the host often restates the trigger in the answer
+(`Wednesday + 34 = Tuesday`).
 
 ### v0.3: RL on the host (2026-12-01)
 

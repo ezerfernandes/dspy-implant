@@ -137,6 +137,11 @@ def test_a_verified_writer_machine_joins_the_pool_and_wins(tmp_path, monkeypatch
     labels = [p["label"] for p in rep["passes"]]
     assert labels[:3] == ["baseline", "pool", "writer:failures"]
     assert f"without:{joined}" in labels
+    assert labels[-3:] == ["arm:library_only", "arm:prompt_only", "arm:implants_only"]  # step 4's result first
+    assert rep["final_check"]["arms"]["library_only"]["summary"]["score"] == 0.0  # sum_fn never fired: step 4 = prompt only
+    vs = w["vs_library_only"]
+    assert (vs["gain"], vs["items"], vs["improved"], vs["worsened"]) == (1.0, 6, 6, 0)
+    assert vs["ci95"] == [1.0, 1.0]
 
 
 def test_the_saved_program_carries_its_writer_machines(tmp_path, monkeypatch):
@@ -402,6 +407,50 @@ def test_a_new_machine_that_does_not_survive_leaves_step_4s_program_and_implants
     selection = json.loads((tmp_path / "run" / "selection.json").read_text())
     assert selection["implants"] == []
     assert selection["note"] == w["note"]
+
+
+@pytest.mark.parametrize(("max_passes", "arms", "skipped"), [
+    (5, [], ["library_only"]),  # baseline, pool, failures, second pool and its ablation use all five passes
+    (6, ["library_only"], []),  # one pass left: the library-only arm comes first and the optional pair is dropped
+    (7, ["library_only"], []),  # two left: still not enough for all three
+    (8, ["library_only", "prompt_only", "implants_only"], []),
+])
+def test_the_library_only_arm_comes_first_within_the_pass_budget(tmp_path, monkeypatch, max_passes, arms, skipped):
+    compiled, _ = compile_with_writer(tmp_path, monkeypatch, FakeSession(), max_passes=max_passes)
+    rep = compiled.implant_report
+    assert compiled.implants == tuple(rep["writer"]["kept"])
+    assert list(rep["final_check"].get("arms", {})) == arms
+    assert list(rep["final_check"].get("arms_skipped", {})) == skipped
+    vs = rep["writer"]["vs_library_only"]
+    assert (vs is None) == (not arms)
+    assert vs is None or vs["gain"] == 1.0
+
+
+def test_no_library_only_arm_when_the_writer_phase_keeps_step_4s_result(tmp_path, monkeypatch):
+    compiled, _ = compile_with_writer(tmp_path, monkeypatch, FakeSession(name="copy"))  # the new machine is pruned again
+    rep = compiled.implant_report
+    assert set(rep["final_check"]["arms"]) == {"prompt_only", "implants_only"}
+    assert "vs_library_only" not in rep["writer"]
+
+
+def test_library_arm_only_for_a_kept_new_machine():
+    step4 = ("step 4's program", ("calc_s4",))
+    assert wp.library_arm(*step4, {"new_machines": {"adder_01": {}}, "kept": ["calc_s4", "adder_01"]}) == {"library_only": step4}
+    assert wp.library_arm(*step4, {"new_machines": {"adder_01": {}}, "kept": ["calc_s4"]}) == {}  # pruned again
+    assert wp.library_arm(*step4, {"new_machines": {}}) == {}  # no machine chosen
+    assert wp.library_arm(*step4, {"note": "skipped"}) == {}
+
+
+def test_paired_vs_library_pairs_the_rows_by_item(tmp_path):
+    folder = tmp_path / "final_check"
+    folder.mkdir()
+    for which, scores in (("compiled", [1, 1, 0, 1]), ("library_only", [0, 1, 0, 0])):
+        (folder / f"{which}.jsonl").write_text("".join(json.dumps({"id": f"val_{i}", "sample": 0, "score": s}) + "\n" for i, s in enumerate(scores)))
+    p = wp.paired_vs_library(tmp_path, {"arms": {"library_only": {}}})
+    assert (p["gain"], p["items"], p["improved"], p["worsened"]) == (0.5, 4, 2, 0)
+    assert p["ci95"][0] < 0.5 < p["ci95"][1]
+    assert wp.paired_vs_library(tmp_path, {"arms": {"prompt_only": {}}}) is None
+    assert wp.paired_vs_library(tmp_path, None) is None
 
 
 def test_a_second_pruning_without_a_pool_score_leaves_step_4s_result(tmp_path):
