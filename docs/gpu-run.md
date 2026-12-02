@@ -2,7 +2,7 @@
 
 These steps verify the package on CUDA and produce v0.1's success result: on synthetic multi-digit arithmetic, the
 compiled program beats the unoptimized one on the hidden valset, with a paired gain whose 95% CI excludes 0. The result
-goes into `README.md` under `## Results`.
+goes into `README.md` under `## Results`. Section 7 is the GSM-Hard run, which comes after arithmetic.
 
 Everything on the dev box ran on CPU only (fp32, `MKL_CBWR=COMPATIBLE`). Nothing has run on CUDA yet, so step 3 matters.
 
@@ -142,6 +142,68 @@ gitignored, so archive it yourself.
 
 Then close the follow-up bead that tracks this run (`br show` the "Full arithmetic run on GPU" bead, then
 `br close <id> --reason="..."`, then `br sync --flush-only`), and commit `README.md` and `.beads/issues.jsonl`.
+
+## 7. GSM-Hard (bead `dspy-implant-gsm-hard-example-e3c`)
+
+The question: in the micromachines repo the calculator implant took Qwen3-0.6B-Base from 27% to 35% on GSM-Hard with an
+8-shot prompt and no prompt optimization. What does ImplantOptimizer add on top? `examples/gsm_hard.py` compiles
+`dspy.ChainOfThought("question -> answer")` on Qwen3-0.6B (chat, the project's host) with `calc_s4` in the pool. The
+final check pairs the compiled program with the original one and with the implants-only arm (default prompt plus the
+kept calculator). That arm is the closest setting here to micromachines' run: a calculator with no prompt optimization.
+The host, prompt, machine and tolerance still differ (see the caveats below), so it does not reproduce 27% or 35%. The
+second pair answers the question.
+
+The data is `reasoning-machines/gsm-hard` (MIT, 1,319 rows, 1.1 MB). The first run downloads it once from
+huggingface.co, at a pinned revision with a checked sha256, into `~/.cache/dspy-implant/gsm_hard_v2.jsonl`; copy that
+file from the dev box if the GPU machine cannot reach the hub.
+
+Check the plumbing offline first (no API calls; the scripted writer proposes one fixed calculator instruction):
+
+```bash
+uv run python examples/gsm_hard.py --smoke --writer-model scripted
+```
+
+On the dev CPU this took 21 min (8 practice, 4 holdout, 8 hidden questions). On its 4 holdout items the host scored 0 with and
+without the calculator: the calculator fired on 2 of them and wrote exact results, but the host's own reasoning was
+wrong. So pruning dropped `calc_s4`, the compiled program was the default prompt, and the run printed `no calculator
+comparison: pruning kept no implant ...`. That checks the plumbing; at this size it says nothing about GSM-Hard.
+
+Then the full run, with the writer LM as GEPA's reflection LM:
+
+```bash
+uv run python examples/gsm_hard.py --device cuda --batch-size 8 \
+    --writer-model opencode-go/deepseek-v4.1-flash --run-dir implant_runs/gsm-hard
+```
+
+- The defaults: 200 training questions (150 practice, 50 holdout) and 300 hidden ones, disjoint; pool `calc_s4`;
+  `--max-passes 30`; GEPA's default budget (4 x 200 metric calls); 512 new tokens per student call.
+- `--writer-model` takes `scripted`, `opencode-go/<model>` (examples/opencode_writer.py, with `OPENCODE_API_KEY`) or any
+  DSPy model string with its key. A second run with `--writer-model scripted --run-dir implant_runs/gsm-hard-scripted`
+  is the scripted-writer control, as for arithmetic.
+- Cost: GEPA's reflection calls only (the arithmetic run: 17 calls, $0.02 of list price).
+- Time: GSM-Hard completions are longer than arithmetic's. Expect about 2 hours on the RTX 3080 Laptop (the arithmetic
+  run took 67 min).
+
+The run prints:
+
+```
+valset (300 items): original ... -> compiled ...; paired gain ..., 95% CI [...]
+calculator alone (default prompt + calc_s4) ... -> compiled ...; paired gain ..., 95% CI [...]
+```
+
+**What to record**, in the README's GSM-Hard results and when closing the human bead: `summary.json`'s
+`valset_original`, `valset_implants_only`, `valset_compiled`, `vs_original` and `vs_implants_only` (gain, CI, improved,
+worsened), `arms` (with `prompt_only`), `implants`, `fired_share`, `cut_share`, `failures`, `instructions`, plus the
+writer, the wall time, the commit and the GPU. Check `failures.compiled.program_error` before trusting a run (see
+Troubleshooting). If pruning dropped the calculator, the second line says so, and that is the result.
+
+**Caveats to keep with the numbers:**
+- They do not compare directly with micromachines' 27% → 35%. That run used Qwen3-0.6B-Base, an 8-shot text prompt,
+  `calc_s3` with its veto, and the rule `|pred - gold| <= 1e-6 * max(1, |gold|)`. This one uses the chat model with
+  DSPy's ChatAdapter, `calc_s4`, and a 2-decimal tolerance (`dspy_implant.gsm_hard.TOLERANCE`). So report the paired
+  gains, not "+X over 35%". `--machines calc_s3` runs their machine, after a one-off write-direction solve.
+- GSM-Hard's labels are noisy: each target is the dataset's `code` run on the changed numbers, and some of those
+  programs are wrong. Noise lowers every arm alike, but it caps the scores.
 
 ## Troubleshooting
 

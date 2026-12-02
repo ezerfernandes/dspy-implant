@@ -217,6 +217,8 @@ machine is kept, the final check adds a `library_only` arm, step 4's program and
   result is in Results. One arm took 53 min on an 8 GiB card.
 - **Writer-built machines** (v0.2) are sandboxed and verified. The example task's run with a real writer (`.8`,
   `docs/notes/writer-gpu-run.md` section 2) is still pending; Results has its scripted-writer smoke.
+- **GSM-Hard** (`examples/gsm_hard.py`) needs a GPU for a real run (`docs/gpu-run.md` section 7). The CPU smoke is
+  plumbing only, and its first run downloads the 1.1 MB dataset from the Hugging Face hub.
 - **Bit-identity** (silent implants, batched vs one-at-a-time decoding) is verified on CPU in fp32, which is the host's
   default dtype here. On CPU it also needs `MKL_CBWR=COMPATIBLE` set before torch is imported, because the PyPI torch
   wheel's MKL is not bitwise reproducible between calls otherwise. The tests and `examples/arithmetic.py` set it; set it
@@ -422,6 +424,26 @@ Commit `2980ba3`, RTX 3080 Laptop 8 GiB (WSL2), 4 h 20 min wall (13:14–17:34 U
 trained host is the LoRA adapter in `implant_runs/rl-arith-1/rl/host/rl/`. One seed; the runbook notes up to 3.5
 points between seeds at 300 updates in the reference, so a second seed (`--seed 1`) would show how stable the 20-update
 gain is.
+
+### GSM-Hard (pending the GPU run)
+
+In the micromachines repo the calculator implant took Qwen3-0.6B-Base from 27% to 35% on GSM-Hard with no prompt
+optimization. `examples/gsm_hard.py` measures what ImplantOptimizer adds on top of the calculator. It compiles
+`dspy.ChainOfThought("question -> answer")` on GSM-Hard (`dspy_implant.gsm_hard`: 1,319 questions, a seeded disjoint
+split) with `calc_s4` in the pool. The final check pairs the compiled program with the original program and with the
+implants-only arm (the default prompt plus the kept calculator), and that second pair is the answer. The full run
+(200 training, 300 hidden questions) needs a GPU: it is `docs/gpu-run.md` section 7 and the human's bead
+`dspy-implant-4v4`.
+
+Only the CPU smoke has run, and it checks the plumbing, not GSM-Hard: `uv run python examples/gsm_hard.py --smoke
+--writer-model scripted`, 8 practice / 4 holdout / 8 hidden questions, 21 min. On the 4 holdout items the host scored 0
+with and without the calculator (it fired on 2 and wrote exact results, but the host's own steps were wrong), so pruning
+dropped it; the hidden valset scored 0.250 for the original and the compiled program alike.
+
+Two things keep these numbers apart from micromachines' 27% → 35%. The host and prompt differ: the chat model with
+DSPy's ChatAdapter and `calc_s4`, against Base with an 8-shot text prompt and `calc_s3`. And the metric differs: the
+last number in the answer within 0.005 of the target, against `|pred - gold| <= 1e-6 * max(1, |gold|)`. GSM-Hard's
+targets are also noisy, since each comes from the dataset's `code` run on the changed numbers.
 
 ## Development
 

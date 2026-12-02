@@ -73,6 +73,26 @@ class PassResult:
         return self.summary["score"]
 
 
+def _paired(base: Mapping[str, list[float]], other: Mapping[str, list[float]]) -> dict:
+    """Return `dspy_wsp.stats.paired(base, other)` (gain = other - base, averaged per item) with its 95% CI."""
+    p = stats.paired(base, other)
+    p["ci95"] = [p["gain"] - Z95 * p["se"], p["gain"] + Z95 * p["se"]]
+    return p
+
+
+def paired_arms(run_dir: str | Path, base: str, other: str = "compiled") -> dict:
+    """Pair two arms of a final check on the hidden valset, from their rows in `run_dir/final_check/<arm>.jsonl`.
+
+    Every final-check arm runs the same items with the same seeds. Returns `dspy_wsp.stats.paired` (gain = other - base,
+    averaged per item) with its 95% CI.
+    """
+    scores = {}
+    for which in (base, other):
+        lines = (Path(run_dir) / "final_check" / f"{which}.jsonl").read_text().splitlines()
+        scores[which] = ForwardTool._scores([json.loads(line) for line in lines if line.strip()])  # noqa: SLF001 - dspy-wsp's per-item grouping
+    return _paired(scores[base], scores[other])
+
+
 def score_with(metric: Callable, example: dspy.Example, pred: dspy.Prediction) -> tuple[float, str | None]:
     """Run `metric` on one prediction.
 
@@ -263,9 +283,7 @@ class Harness:
         base = item_scores(results["original"])
 
         def vs_original(rows: list[dict]) -> dict:
-            p = stats.paired(base, item_scores(rows))
-            p["ci95"] = [p["gain"] - Z95 * p["se"], p["gain"] + Z95 * p["se"]]
-            return p
+            return _paired(base, item_scores(rows))
 
         p = vs_original(results["compiled"])
         fallback = bool(fallback_if_worse and p["gain"] < 0)

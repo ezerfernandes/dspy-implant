@@ -21,23 +21,21 @@ spec and circuit of every writer-built machine it uses. Loading such a program i
 from __future__ import annotations
 
 import base64
-import json
 import logging
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from dspy_wsp import stats
-from dspy_wsp.forward import ForwardTool, copy_program
+from dspy_wsp.forward import copy_program
 
 from dspy_implant import machine_files as mf
-from dspy_implant.harness import Z95
+from dspy_implant.harness import paired_arms
 from dspy_implant.writer_prompts import describe_failures
 from dspy_implant.writer_session import MachineChoice, SessionSettings, run_machine_session
 from dspy_implant.writer_tool import Config, ImplantForwardTool
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
+    from pathlib import Path
 
     from dspy_implant.harness import Harness
 
@@ -178,13 +176,7 @@ def paired_vs_library(run_dir: str | Path, check: Mapping[str, Any] | None) -> d
     """
     if not check or LIBRARY_ARM not in check.get("arms", {}):
         return None
-    scores = {}
-    for which in ("compiled", LIBRARY_ARM):
-        lines = (Path(run_dir) / "final_check" / f"{which}.jsonl").read_text().splitlines()
-        scores[which] = ForwardTool._scores([json.loads(line) for line in lines if line.strip()])  # noqa: SLF001 - the harness's grouping
-    p = stats.paired(scores[LIBRARY_ARM], scores["compiled"])
-    p["ci95"] = [p["gain"] - Z95 * p["se"], p["gain"] + Z95 * p["se"]]
-    return p
+    return paired_arms(run_dir, LIBRARY_ARM)
 
 
 # --- step 4c ---------------------------------------------------------------------------------------------------------
