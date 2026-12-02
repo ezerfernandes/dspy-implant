@@ -94,6 +94,8 @@ class ImplantBackend(HFBackend):
         host_adapter: a folder with a host trained by RL (`ImplantOptimizer(freeze_host=False)`): a peft LoRA adapter,
             or trained tensors (`dspy_implant.rl.host`). It is applied to the base model before the implants are built,
             and a saved program records it. Needs the `rl` extra for a LoRA adapter.
+        gate: a call gate file (`dspy_implant.gate.CallGate.save`) or a CallGate: it decides, from the host's hidden
+            state, whether an implant may start writing (see `set_gate`). A saved program records the file.
         **kwargs: the other HFBackend arguments (device, max_tokens, temperature, ...).
 
     """
@@ -101,7 +103,7 @@ class ImplantBackend(HFBackend):
     def __init__(self, model: str, *, implants: str | Iterable[str] = (), veto: str | Path | torch.Tensor | None = "auto",
                  veto_machines: Iterable[str] | None = None, zero_os: bool = False, gain: float = DEFAULT_GAIN,
                  cache_dir: str | Path | Literal[False] | None = None, batch_size: int = 1, batch_wait: float = 0.05,
-                 chat_template_kwargs: dict | None = None, host_adapter: str | Path | None = None, **kwargs: Any) -> None:
+                 chat_template_kwargs: dict | None = None, host_adapter: str | Path | None = None, gate: Any = None, **kwargs: Any) -> None:
         """Load the host with HFBackend, freeze its weights and attach `implants` (the class docstring lists the arguments)."""
         kwargs.setdefault("dtype", "float32")
         super().__init__(model, chat_template_kwargs={"enable_thinking": False} if chat_template_kwargs is None else chat_template_kwargs, **kwargs)
@@ -135,6 +137,8 @@ class ImplantBackend(HFBackend):
                 self._veto = _load_veto(info["veto"])
         self._machines: dict[str, torch.nn.Module] = {}
         self._implants: ImplantSet | None = None
+        self._gate: Any = None
+        self._gate_unsaveable = False
         self.batch_size = max(1, int(batch_size))
         self.concurrency = self.batch_size
         self.batch_wait = float(batch_wait)
@@ -143,7 +147,8 @@ class ImplantBackend(HFBackend):
         self._worker_lock = threading.Lock()
         self._init_kwargs.update(veto=veto if isinstance(veto, str) else None, veto_machines=list(self.veto_machines), zero_os=zero_os, gain=gain,
                                  cache_dir=cache_dir if cache_dir in (None, False) else str(cache_dir), batch_size=self.batch_size,
-                                 batch_wait=self.batch_wait, host_adapter=self.host_adapter)
+                                 batch_wait=self.batch_wait, host_adapter=self.host_adapter, gate=None)
+        self.set_gate(gate)
         self.set_implants(implants)
 
     # --- implants -------------------------------------------------------------------
@@ -192,8 +197,36 @@ class ImplantBackend(HFBackend):
                 self._implants.detach()
                 self._implants = None
             if nets:
-                self._implants = ImplantSet(self.model, nets)
+                self._implants = ImplantSet(self.model, nets, gate=self._gate)
             self._init_kwargs["implants"] = list(names)
+
+    @property
+    def gate(self) -> Any:
+        """The call gate deciding when the attached implants may write (None: they always may)."""
+        return self._gate
+
+    def set_gate(self, gate: Any) -> None:
+        """Use `gate` (a `dspy_implant.gate.CallGate`, a path to a saved one, or None) for the attached implants and later ones.
+
+        A saved program records the gate's file: a gate loaded from (or saved to) a file, or a path. A gate with no file
+        cannot be saved with a program. Raises ValueError for a gate bound to another host (its `host_key`): its probes
+        read that host's hidden states.
+        """
+        if gate is not None and not callable(gate):
+            from dspy_implant.gate import CallGate
+
+            gate = CallGate.load(gate)
+        bound = getattr(gate, "host_key", None)
+        if bound is not None and bound != self.host_key:
+            msg = f"this call gate was fit on host {bound!r}, but this backend runs {self.host_key!r}: its probes read that host's states"
+            raise ValueError(msg)
+        with self._lock:
+            self._gate = gate
+            if self._implants is not None:
+                self._implants.gate = gate
+            path = getattr(gate, "path", None)
+            self._init_kwargs["gate"] = None if path is None else str(path)
+            self._gate_unsaveable = gate is not None and path is None
 
     def _machine(self, name: str) -> Micromachine:
         if name not in self._machines:
@@ -218,7 +251,7 @@ class ImplantBackend(HFBackend):
             return load_or_solve_veto(self.model, self.tokenizer, host_key=self.cache_key, cache_dir=self.cache_dir)
         finally:
             if current is not None:
-                self._implants = ImplantSet(self.model, current.nets)
+                self._implants = ImplantSet(self.model, current.nets, gate=current.gate)
 
     # --- frozen host ----------------------------------------------------------------
     def _apply(self, edits: Mapping[str, np.ndarray]) -> None:
@@ -411,10 +444,14 @@ class ImplantEngine(BackendEngine):
     def dump_state(self) -> dict:
         """Return the state DSPy saves for this LM (BackendEngine.dump_state).
 
-        Raises ValueError when the backend got its veto as a tensor, which a saved program cannot rebuild.
+        Raises ValueError when the backend got its veto as a tensor, or a call gate with no file, which a saved program
+        cannot rebuild.
         """
         if getattr(self.backend, "_veto_unsaveable", False):
             msg = ("this ImplantBackend got its veto as a tensor, which a saved program cannot rebuild: pass veto='auto' "
                    "(the cached veto for the host) or a path to a saved veto file")
+            raise ValueError(msg)
+        if getattr(self.backend, "_gate_unsaveable", False):
+            msg = "this ImplantBackend's call gate has no file, which a saved program cannot rebuild: save it first (CallGate.save)"
             raise ValueError(msg)
         return super().dump_state()

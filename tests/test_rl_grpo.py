@@ -182,7 +182,7 @@ def test_tensor_versions_switch_save_and_reload(backend, tiny_dir, tmp_path, mon
     built = []
     monkeypatch.setitem(SPECS, "stub", {"out": ["Z"]})
     monkeypatch.setattr("dspy_implant.backend.build_machine", lambda model, tok, name, **kw: built.append(kw["host_key"]) or object())
-    monkeypatch.setattr("dspy_implant.backend.ImplantSet", lambda model, nets: None)
+    monkeypatch.setattr("dspy_implant.backend.ImplantSet", lambda model, nets, gate=None: None)
     reloaded = ImplantBackend(str(tiny_dir), host_adapter=folder, implants=["stub"], **KW)
     assert torch.equal(logits(reloaded, "a b c"), rl)
     assert reloaded.cache_key == base_cache

@@ -173,6 +173,17 @@ optimizer = ImplantOptimizer(metric, writer_lm=..., student_model="Qwen/Qwen3-0.
 RL needs a GPU: on the dev CPU one update of 8 short rollouts takes 3-6 minutes. `examples/rl_arithmetic.py` and
 `docs/rl-gpu-run.md` run the paired comparison on arithmetic; `docs/notes/rl-grpo-spike.md` explains the design.
 
+**Call gate.** `dspy_implant.gate` decides when an implant may fire, as the micromachines BBH call gate does for tool
+calls. A linear probe reads the host's hidden state where an implant starts to write and blocks the write when the
+probe scores it below 0. It is fit after compile, on the compiled program's own decodes of two kinds of item: practice
+items, where the implant should fire, and items where no implant should fire. Attach it with
+`ImplantBackend(gate=path)`; a saved program records it. `examples/gate_arithmetic.py` fits and checks it on
+arithmetic. `docs/notes/gate.md` defines a false fire (a fire whose value is not the item's gold answer) and explains
+the design. Fewer false fires is not the same as better answers. When the gate blocks the calculator on "Which is
+larger, 85419 or 6428?", the arithmetic prompt still makes the host write the sum itself and answer with it, so in
+the CPU smoke the number questions' score did not change. The check on the RL host is `docs/rl-gpu-run.md` section 6,
+which still needs a GPU run.
+
 ## Machines
 
 `machines="all"` attaches the default machine of every family. Variants within a family write on the same span and

@@ -14,6 +14,10 @@ and a fingerprint of its norm and LM head weights.
 * on the final norm: it adds the machines' summed writes to the residual stream, exactly like
   `micromachines.Attached`. When no machine fires every write is exactly zero, and the host's logits are bit-identical
   to the unmodified model.
+
+An optional call gate (`dspy_implant.gate.CallGate`, v0.3) sits between the two: with one set, the final-norm hook
+hands it the host's hidden state and each machine's writes before adding them, and it may zero a machine's writes on
+some rows. Fires are then recorded after the gate, so a blocked write is not a fire. Without a gate nothing changes.
 """
 
 from __future__ import annotations
@@ -147,11 +151,16 @@ class Fire:
 class ImplantSet:
     """Machines attached to a host model. See the module docstring for how they are driven."""
 
-    def __init__(self, model: Any, nets: dict[str, Micromachine]) -> None:
-        """Attach the machines `nets` (name to machine) to `model` with the decoder and final-norm pre-hooks."""
+    def __init__(self, model: Any, nets: dict[str, Micromachine], gate: Any = None) -> None:
+        """Attach the machines `nets` (name to machine) to `model` with the decoder and final-norm pre-hooks.
+
+        `gate`, if given, is called as gate(h, writes, norm=, prime=, first_offset=) in the final-norm hook and returns
+        the writes to add (see `dspy_implant.gate.CallGate`).
+        """
         self.model = model
         self.nets = dict(nets)
-        self.pending: torch.Tensor | None = None
+        self.gate = gate
+        self.pending: torch.Tensor | _Gated | None = None
         self._log: list[Fire] | None = None
         self._prompt_len = 0
         self._row_lens: list[int] | None = None
@@ -214,6 +223,9 @@ class ImplantSet:
                 w, e = net.step(emb[:, 0])
                 writes.append(w)
                 onehots[name] = e
+        if self.gate is not None and writes:  # the gate needs the hidden state: the final-norm hook adds and records
+            self.pending = _Gated(dict(zip(self.nets, writes, strict=True)), onehots, prime=start == 0, first_offset=start + 1 - self._prompt_len)
+            return
         self.pending = sum(writes[1:], writes[0]) if writes else None  # the same addition order as Attached
         if self._log is not None and writes:
             self._record(start + ids.shape[1] - self._prompt_len, writes, onehots)
@@ -249,11 +261,27 @@ class ImplantSet:
             for row in torch.nonzero(fired)[:, 0].tolist():
                 self._log.append(Fire(row, offset, name, outs[int(e[row].argmax())]))
 
-    def _add(self, module: torch.nn.Module, args: tuple[Any, ...]) -> tuple[Any, ...] | None:  # noqa: ARG002 - torch hook signature
+    def _add(self, module: torch.nn.Module, args: tuple[Any, ...]) -> tuple[Any, ...] | None:
         # Each decoder pass sets `pending` (in `_drive`) for its own single final-norm call. Consume it here, so a later
         # norm call outside a decoder pass (e.g. `check_head` while this set is still attached) never sees a stale write.
         pending, self.pending = self.pending, None
         if pending is None:
             return None
         h = args[0]
+        if isinstance(pending, _Gated):
+            writes = self.gate(h, pending.writes, norm=module, prime=pending.prime, first_offset=pending.first_offset)
+            gated = [writes[name] for name in pending.writes]
+            if self._log is not None:
+                self._record(pending.first_offset + h.shape[1] - 1, gated, pending.onehots)
+            pending = sum(gated[1:], gated[0])
         return (h + pending.to(h.dtype), *args[1:])
+
+
+@dataclass
+class _Gated:
+    """One decoder pass's writes held for the call gate: per machine, (B, T, d), with the last position's one-hots."""
+
+    writes: dict[str, torch.Tensor]
+    onehots: dict[str, torch.Tensor]
+    prime: bool  # a prompt or teacher-forced read (no cached tokens): the gate starts over
+    first_offset: int  # the completion offset decided at the pass's first position (negative inside the prompt)
