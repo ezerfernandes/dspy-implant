@@ -215,8 +215,8 @@ machine is kept, the final check adds a `library_only` arm, step 4's program and
   minutes), which takes hours on a CPU. A GPU does it in minutes.
 - **RL on the host** (`freeze_host=False`, v0.3) needs the `rl` extra and a GPU for a real run; the 20-update paired
   result is in Results. One arm took 53 min on an 8 GiB card.
-- **Writer-built machines** (v0.2) are sandboxed and verified. The example task's run with a real writer (`.8`,
-  `docs/notes/writer-gpu-run.md` section 2) is still pending; Results has its scripted-writer smoke.
+- **Writer-built machines** (v0.2) are sandboxed and verified; the real-writer weekday run is in Results
+  (`weekday_v2`, `--machines calc_s4` because the 9-machine pool thrashed at the 8 GiB ceiling).
 - **GSM-Hard** (`examples/gsm_hard.py`) needs a GPU for a real run (`docs/gpu-run.md` section 7). The CPU smoke is
   plumbing only, and its first run downloads the 1.1 MB dataset from the Hugging Face hub.
 - **Bit-identity** (silent implants, batched vs one-at-a-time decoding) is verified on CPU in fp32, which is the host's
@@ -333,7 +333,7 @@ Preliminary CPU runs, with the scripted writer and tiny sets, before the GPU run
 | multiplication only, 16/8/8, `calc_s4` (`tests/test_optimizer_slow.py`) | 8 | 0/8 → 8/8 | +1.00 [+1.00, +1.00] |
 | `examples/arithmetic.py --smoke`, mixed + − × ÷ | 8 | 0.625 → 0.875 | +0.25 [−0.07, +0.57] |
 
-### v0.2: a writer-built machine (2026-12-01)
+### v0.2: writer-built machines (2026-12-01 and 12-02)
 
 `docs/notes/writer-gpu-run.md`'s smoke. DeepSeek V4.1 Flash, given the weekday-arithmetic task and the practice items
 Qwen3-0.6B failed, wrote a new machine in the sandboxed kernel, registered it and passed every gate. `weekday_add` is
@@ -350,14 +350,41 @@ That was the session on its own. The example task below runs a whole compile wit
 `examples/writer_weekday.py` compiles `dspy.ChainOfThought("question -> answer")` on weekday questions with
 `allow_new_machines=True`. The final check pairs the compiled program with the original one, and with step 4's result,
 the library-only-plus-prompt program (`library_only`). v0.2's success criterion is the second pair: a positive gain
-whose 95% CI excludes 0, with a writer-built machine in the compiled program. The run with a real writer is the human's
-(`.8`, `docs/notes/writer-gpu-run.md` section 2) and is pending.
+whose 95% CI excludes 0, with a writer-built machine in the compiled program.
 
-Only the offline smoke has run. The scripted writer stands in for both of the writer's roles: it proposes one fixed
-instruction to GEPA, and in the session it registers a weekday adder written by hand (`dspy_implant.weekday.MACHINE`:
-55 ReLU units, 664 nonzero weights, on `'<day> + <n> ='`), verifies it on the host and chooses it. That machine passes
-every gate on Qwen3-0.6B (`tests/test_weekday_slow.py`: 179 exact cases, head margin 16.6, silent on 387 texts). So
-the smoke shows the plumbing, not a writer's result:
+##### The real run (`.8`)
+
+```
+uv run python examples/writer_weekday.py --device cuda --batch-size 8 --machines calc_s4 \
+    --writer-model opencode-go/deepseek-v4.1-flash --run-dir implant_runs/writer-weekday
+```
+
+DeepSeek V4.1 Flash built two weekday machines (`weekday_ans`, `weekday_v2`); both passed every gate, and the session
+chose `weekday_v2_9f54dff4` (it reads `<day> <N>=` and writes the resulting weekday plus a period). The compiled
+program fired on all 300 hidden items:
+
+```
+valset (300 items): original 0.163 -> compiled 0.983; paired gain +0.820, 95% CI [+0.776, +0.864] (excludes 0); improved 246, worsened 0
+library only (step 4) 0.517 -> compiled 0.983; paired gain +0.467, 95% CI [+0.409, +0.525] (excludes 0); improved 142, worsened 2
+```
+
+| | |
+|---|---|
+| sizes | 48 practice / 16 holdout / 300 hidden valset |
+| pool | `--machines calc_s4`; the 9-machine pool thrashed at the 8 GiB ceiling, and no library machine reads weekday triggers, so the library-only capability is unchanged |
+| writer | 23 session calls, 526k input / 71k output tokens; 63 writer-engine calls in all, $0.18 of list price |
+| passes / GEPA | 9 of 30; 260 then 130 metric calls |
+| wall time | 2 h 04 min (10:43-12:47 UTC) |
+| run folder | `implant_runs/writer-weekday` |
+
+The prompt-only arm (the compiled prompt without the machine) scored 0.140 and implants-only 0.163, so the gain is the
+machine, not the second GEPA's prompt search. No program errors; 5 compiled items were cut at `max_tokens` and scored 0.
+
+The offline smoke below shows the plumbing with the scripted writer. It stands in for both of the writer's roles: it
+proposes one fixed instruction to GEPA, and in the session it registers a weekday adder written by hand
+(`dspy_implant.weekday.MACHINE`: 55 ReLU units, 664 nonzero weights, on `'<day> + <n> ='`), verifies it on the host and
+chooses it. That machine passes every gate on Qwen3-0.6B (`tests/test_weekday_slow.py`: 179 exact cases, head margin
+16.6, silent on 387 texts). So the smoke shows the plumbing, not a writer's result:
 
 ```
 uv run python examples/writer_weekday.py --smoke --writer-model scripted     # CPU, 12 min on a warm cache
